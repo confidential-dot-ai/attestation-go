@@ -76,6 +76,8 @@ type Options struct {
 	// CRLs. Defaults to none → fully offline, VCEK must be supplied inline.
 	// NewCachingKDSGetter adds an optional disk cache to a supplied getter.
 	Getter trust.HTTPSGetter
+	// Now is the time certificate validity is judged at. Zero → time.Now().
+	Now time.Time
 }
 
 // VerifyEvidence verifies a bare-metal SNP evidence envelope with a background
@@ -201,6 +203,9 @@ func VerifyReportContext(ctx context.Context, reportBytes, vcekDER []byte, param
 	// URLs); the VCEK is already in hand (inline or fetchVCEK) and ASK/ARK come
 	// from bundled roots. The Getter is kept for CRL fetching only.
 	verifyOpts := sv.DefaultOptions()
+	if !opts.Now.IsZero() {
+		verifyOpts.Now = opts.Now
+	}
 	verifyOpts.CheckRevocations = opts.CheckRevocations
 	// v2 reports (az-snp) carry no CPUID: leave Product nil (no constraint) so
 	// go-sev-guest derives the line from the V[CL]EK cert and still anchors to
