@@ -33,7 +33,7 @@ toward the reference.
 | **PCR[8] init-data spoof.** `CheckInitData` requires index 8 to be inside the quote's signed `pcrSelect` before trusting `pcrs[8]`. attestation-rs's `check_init_data` (`tpm_common.rs:650`) takes no quote message and indexes `tpm_pcrs[8]` unconditionally; since `verify_tpm_pcrs` only hashes *selected* PCRs, an unselected `pcrs[8]` is uncovered by the AK signature. Reachable in Rust natively **and** via the WASM entrypoints. | az-snp, az-tdx | Fixed in Go (#16). **Open in attestation-rs — reported upstream.** |
 | **Expected-measurement mismatch is fatal.** Go pushes `ExpectedLaunchDigest` / `ExpectedRTMRs` into the upstream validator, so a mismatch is an error. Rust `main` records `Some(false)` and still returns `Ok` with `signature_valid: true` — a launch-measurement pin is advisory unless the caller inspects a nullable bool. | all | Go fail-closed. Rust's unmerged `fix/expected-refs-hard-fail` adopts Go's semantics. |
 | **TDX TCB status.** go-tdx-guest hard-requires `UpToDate`. Rust accepts any non-`Revoked` status (`tdx/verify.rs:400`) and defers to the caller — and no in-tree Rust caller checks it. | tdx, az-tdx | Go fail-closed, Rust fail-open. Only bites when collateral is fetched. |
-| **SNP TCB relationships.** Even with `PermitProvisionalFirmware: true`, go-sev-guest still enforces `committed ≤ current`, committed build/API ≤ current, cert TCB == reported TCB, and the launch-TCB floor. Rust has no committed/current/launch TCB checks at all — only a `reported_tcb` floor. | snp, az-snp | Go stronger. Note #14 relaxed Go *toward* Rust here; do not relax further. |
+| **SNP TCB relationships.** Even with `PermitProvisionalFirmware: true`, go-sev-guest still enforces `committed ≤ current`, committed build/API ≤ current and cert TCB == reported TCB, which Rust does not check. Rust's `min_tcb` floors the reported, committed and launch TCB; Go's `MinTCB` floors the reported TCB only, and its claims carry `committed_tcb` and `launch_tcb` for a caller to floor. | snp, az-snp | Go stronger on the relationships, weaker on the floor. Note #14 relaxed Go *toward* Rust here; do not relax further. |
 | **XFAM / TD_ATTRIBUTES reserved bits.** go-tdx-guest enforces the fixed-0/fixed-1 masks on every quote. Rust only surfaces these fields in claims. | tdx, az-tdx | Go stronger (defence in depth; the TDX module also enforces them). |
 
 ## Fixed in Go
@@ -109,10 +109,16 @@ logic) and were intentionally **not** faked:
   shapes differ.
 - **Envelope size cap.** Go caps the envelope at 1 MiB, Rust at 10 MiB (with a
   1 MiB per-field cap that Go now mirrors).
+- **SNP evaluation time.** `snp.Options.Now`, like `tdx.Options.Now`, pins the
+  time the VCEK chain is judged at; Rust's `Context::at` also judges CRL
+  validity at that time. With `CheckRevocations`, Go reuses a held CRL until
+  `Now` passes its NextUpdate and never judges a fetched CRL's validity window.
 - **`ExpectedRTMRs` ergonomics.** Go accepts a slice shorter than 4 and treats
   the tail as unspecified, so passing 2 entries intending RTMR[2],RTMR[3]
   silently pins RTMR[0],RTMR[1]. Rust's flattened per-RTMR fields avoid the
   ambiguity.
+- **SNP TCB claims.** Go's SNP claims carry the committed and launch TCB in
+  `platform_data` (`committed_tcb`, `launch_tcb`); Rust's carry neither.
 - **`dstack`** is declared in `teetypes` but has no dispatcher case (fails
   closed); Rust verifies it via the TDX path.
 - **NVIDIA GPU attestation** exists only in Rust. A Go verifier handed a

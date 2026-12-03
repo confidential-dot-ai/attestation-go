@@ -76,7 +76,11 @@ type Options struct {
 	// CRLs. Defaults to none → fully offline, VCEK must be supplied inline.
 	// NewCachingKDSGetter adds an optional disk cache to a supplied getter.
 	Getter trust.HTTPSGetter
-	// Now is the time certificate validity is judged at. Zero → time.Now().
+	// Now is the time the ARK→ASK→VCEK (or VLEK) chain's validity is judged
+	// at. Zero → time.Now(). Pin it to verify a captured report against
+	// collateral prepared at that time. With CheckRevocations, go-sev-guest
+	// reuses a held CRL until Now passes its NextUpdate and does not judge a
+	// fetched CRL's validity at Now.
 	Now time.Time
 }
 
@@ -434,6 +438,8 @@ func extractClaims(report *spb.Report) teetypes.Claims {
 		"committed_major": report.GetCommittedMajor(),
 		"guest_svn":       report.GetGuestSvn(),
 		"signature_algo":  report.GetSignatureAlgo(),
+		"committed_tcb":   snpTCB(report.GetCommittedTcb()),
+		"launch_tcb":      snpTCB(report.GetLaunchTcb()),
 	}
 
 	bl, tee, snp, uc := tcb.BlSpl, tcb.TeeSpl, tcb.SnpSpl, tcb.UcodeSpl
@@ -450,6 +456,17 @@ func extractClaims(report *spb.Report) teetypes.Claims {
 			Microcode:  &uc,
 		},
 		PlatformData: platformData,
+	}
+}
+
+// snpTCB is a Milan or Genoa TCB_VERSION's components.
+func snpTCB(version uint64) teetypes.SnpTcb {
+	parts := kds.DecomposeTCBVersion(kds.TCBVersion(version))
+	return teetypes.SnpTcb{
+		Bootloader: parts.BlSpl,
+		Tee:        parts.TeeSpl,
+		Snp:        parts.SnpSpl,
+		Microcode:  parts.UcodeSpl,
 	}
 }
 
