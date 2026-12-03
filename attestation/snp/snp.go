@@ -76,7 +76,11 @@ type Options struct {
 	// CRLs. Defaults to none → fully offline, VCEK must be supplied inline.
 	// NewCachingKDSGetter adds an optional disk cache to a supplied getter.
 	Getter trust.HTTPSGetter
-	// Now is the time certificate validity is judged at. Zero → time.Now().
+	// Now is the time the ARK→ASK→VCEK (or VLEK) chain's validity is judged
+	// at. Zero → time.Now(). Pin it to verify a captured report against
+	// collateral prepared at that time. With CheckRevocations, go-sev-guest
+	// reuses a held CRL until Now passes its NextUpdate and does not judge a
+	// fetched CRL's validity at Now.
 	Now time.Time
 }
 

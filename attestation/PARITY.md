@@ -109,6 +109,10 @@ logic) and were intentionally **not** faked:
   shapes differ.
 - **Envelope size cap.** Go caps the envelope at 1 MiB, Rust at 10 MiB (with a
   1 MiB per-field cap that Go now mirrors).
+- **SNP evaluation time.** `snp.Options.Now`, like `tdx.Options.Now`, pins the
+  time the VCEK chain is judged at; Rust's `Context::at` also judges CRL
+  validity at that time. With `CheckRevocations`, Go reuses a held CRL until
+  `Now` passes its NextUpdate and never judges a fetched CRL's validity window.
 - **`ExpectedRTMRs` ergonomics.** Go accepts a slice shorter than 4 and treats
   the tail as unspecified, so passing 2 entries intending RTMR[2],RTMR[3]
   silently pins RTMR[0],RTMR[1]. Rust's flattened per-RTMR fields avoid the
