@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -359,6 +361,9 @@ func TestValidateOptions(t *testing.T) {
 		if opts.MinimumTCB != want {
 			t.Errorf("MinimumTCB = %+v, want %+v", opts.MinimumTCB, want)
 		}
+		if opts.MinimumLaunchTCB != want {
+			t.Errorf("MinimumLaunchTCB = %+v, want %+v", opts.MinimumLaunchTCB, want)
+		}
 	})
 
 	t.Run("MinTCB.FMC rejected rather than silently dropped", func(t *testing.T) {
@@ -395,6 +400,106 @@ func TestValidateOptions(t *testing.T) {
 			t.Error("launch_digest != 48 bytes should error")
 		}
 	})
+}
+
+// TestValidatePolicy_FloorsEveryTCB holds the reported, committed and launch
+// TCB each to MinTCB: a report passes at the floor and fails when any one of
+// them is a component below it. Its VCEK is go-sev-guest's test-only one,
+// certified for the reported TCB.
+func TestValidatePolicy_FloorsEveryTCB(t *testing.T) {
+	floor := kds.TCBParts{BlSpl: 10, TeeSpl: 1, SnpSpl: 27, UcodeSpl: 28}
+	below := kds.TCBParts{BlSpl: 10, TeeSpl: 1, SnpSpl: 27, UcodeSpl: 27}
+	params := teetypes.VerifyParams{MinTCB: &teetypes.SnpTcb{Bootloader: 10, Tee: 1, Snp: 27, Microcode: 28}}
+	for _, tc := range []struct {
+		name                        string
+		reported, committed, launch kds.TCBParts
+		passes                      bool
+	}{
+		{"all at the floor", floor, floor, floor, true},
+		{"reported below", below, floor, floor, false},
+		{"committed below", floor, below, floor, false},
+		{"launch below", floor, floor, below, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attestation := attestationAt(t, tc.reported, tc.committed, tc.launch)
+			err := validatePolicy(attestation, params)
+			if tc.passes && err != nil {
+				t.Fatalf("validatePolicy: %v", err)
+			}
+			if !tc.passes && !strings.Contains(fmt.Sprint(err), "minimum") {
+				t.Fatalf("validatePolicy: %v, want a TCB below the minimum refused", err)
+			}
+		})
+	}
+}
+
+// attestationAt is an unsigned VMPL 0 report with the given TCBs, current at
+// a TCB above all three, and a test-only VCEK certified for the reported TCB.
+func attestationAt(t *testing.T, reported, committed, launch kds.TCBParts) *spb.Attestation {
+	t.Helper()
+	compose := func(parts kds.TCBParts) uint64 {
+		version, err := kds.ComposeTCBParts(parts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return uint64(version)
+	}
+	current := kds.TCBParts{BlSpl: 99, TeeSpl: 99, SnpSpl: 99, UcodeSpl: 99}
+	chipID := make([]byte, abi.ChipIDSize)
+	chipID[0] = 1
+	builder := &test.AmdSignerBuilder{
+		ProductName:      "Genoa",
+		ArkCreationTime:  time.Now(),
+		AskCreationTime:  time.Now(),
+		VcekCreationTime: time.Now(),
+		VcekCustom: test.CertOverride{
+			Extensions: test.CustomExtensions(reported, chipID, "", "Genoa"),
+		},
+	}
+	signer, err := builder.TestOnlyCertChain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &spb.Attestation{
+		Report: &spb.Report{
+			Version:         3,
+			Policy:          1 << 17,
+			ChipId:          chipID,
+			ReportedTcb:     compose(reported),
+			CurrentTcb:      compose(current),
+			CommittedTcb:    compose(committed),
+			LaunchTcb:       compose(launch),
+			ReportData:      make([]byte, abi.ReportDataSize),
+			HostData:        make([]byte, abi.HostDataSize),
+			Measurement:     make([]byte, abi.MeasurementSize),
+			FamilyId:        make([]byte, abi.FamilyIDSize),
+			ImageId:         make([]byte, abi.ImageIDSize),
+			IdKeyDigest:     make([]byte, abi.IDKeyDigestSize),
+			AuthorKeyDigest: make([]byte, abi.AuthorKeyDigestSize),
+			ReportId:        make([]byte, abi.ReportIDSize),
+			ReportIdMa:      make([]byte, abi.ReportIDMASize),
+			Signature:       make([]byte, abi.SignatureSize),
+		},
+		CertificateChain: &spb.CertificateChain{VcekCert: signer.Vcek.Raw},
+	}
+}
+
+// TestVerifyReport_MinTCBAtTheReportedTCB checks a floor equal to the
+// fixture's reported, committed and launch TCB passes, and one a component
+// above fails.
+func TestVerifyReport_MinTCBAtTheReportedTCB(t *testing.T) {
+	report, vcek := genoaFixture(t)
+	verifyWith := func(minimum teetypes.SnpTcb) error {
+		_, err := VerifyReport(report, vcek, teetypes.VerifyParams{MinTCB: &minimum}, teetypes.PlatformSNP, MinReportVersion, Options{})
+		return err
+	}
+	// The fixture's reported, committed and launch TCB are all bl=10 tee=0 snp=27 ucode=27.
+	if err := verifyWith(teetypes.SnpTcb{Bootloader: 10, Tee: 0, Snp: 27, Microcode: 27}); err != nil {
+		t.Errorf("floor equal to the TCB: %v", err)
+	}
+	if err := verifyWith(teetypes.SnpTcb{Bootloader: 10, Tee: 0, Snp: 27, Microcode: 28}); err == nil {
+		t.Error("floor one microcode version above the TCB: verified")
+	}
 }
 
 // TestVerifyReport_LaunchDigest pins the launch measurement on the real Milan

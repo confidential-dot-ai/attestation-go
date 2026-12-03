@@ -236,14 +236,8 @@ func VerifyReportContext(ctx context.Context, reportBytes, vcekDER []byte, param
 		return nil, fmt.Errorf("snp: hardware verification failed: %w", err)
 	}
 
-	// Field/policy validation: VMPL==0, debug policy, report_data, host_data,
-	// minimum TCB. Maps teetypes.VerifyParams onto validate.Options.
-	vOpts, err := validateOptions(params)
-	if err != nil {
+	if err := validatePolicy(attestation, params); err != nil {
 		return nil, err
-	}
-	if err := validate.SnpAttestation(attestation, vOpts); err != nil {
-		return nil, fmt.Errorf("snp: policy validation failed: %w", err)
 	}
 
 	res := &teetypes.VerificationResult{
@@ -262,6 +256,23 @@ func VerifyReportContext(ctx context.Context, reportBytes, vcekDER []byte, param
 		res.LaunchDigestMatch = teetypes.Ptr(true)
 	}
 	return res, nil
+}
+
+// validatePolicy checks the report's fields against params: VMPL==0, debug
+// policy, report_data, host_data, and the minimum TCB over the reported,
+// committed and launch TCB.
+func validatePolicy(attestation *spb.Attestation, params teetypes.VerifyParams) error {
+	opts, err := validateOptions(params)
+	if err != nil {
+		return err
+	}
+	if err := validate.SnpAttestation(attestation, opts); err != nil {
+		return fmt.Errorf("snp: policy validation failed: %w", err)
+	}
+	if err := checkCommittedTCB(attestation.GetReport(), opts.MinimumTCB); err != nil {
+		return fmt.Errorf("snp: policy validation failed: %w", err)
+	}
+	return nil
 }
 
 // validateOptions maps VerifyParams onto go-sev-guest validate.Options. The
@@ -312,14 +323,26 @@ func validateOptions(params teetypes.VerifyParams) (*validate.Options, error) {
 			return nil, fmt.Errorf("snp: MinTCB.FMC is not enforceable with go-sev-guest v0.15.0 " +
 				"(no FMC field in kds.TCBParts); unset it or pin the TCB via the other components")
 		}
-		opts.MinimumTCB = kds.TCBParts{
+		minimum := kds.TCBParts{
 			BlSpl:    t.Bootloader,
 			TeeSpl:   t.Tee,
 			SnpSpl:   t.Snp,
 			UcodeSpl: t.Microcode,
 		}
+		opts.MinimumTCB = minimum
+		opts.MinimumLaunchTCB = minimum
 	}
 	return opts, nil
+}
+
+// checkCommittedTCB refuses a report whose committed TCB is below minimum in
+// any component. go-sev-guest floors only the reported and launch TCB.
+func checkCommittedTCB(report *spb.Report, minimum kds.TCBParts) error {
+	committed := kds.DecomposeTCBVersion(kds.TCBVersion(report.GetCommittedTcb()))
+	if !kds.TCBPartsLE(minimum, committed) {
+		return fmt.Errorf("the report's COMMITTED_TCB %+v is below the minimum TCB %+v in at least one component", committed, minimum)
+	}
+	return nil
 }
 
 func pad(b []byte, n int) []byte {
