@@ -86,6 +86,29 @@ func TestVerifyReport_JudgesCertificatesAtNow(t *testing.T) {
 	}
 }
 
+// TestExtractClaims_CommittedAndLaunchTCB reads each TCB from its own field.
+func TestExtractClaims_CommittedAndLaunchTCB(t *testing.T) {
+	compose := func(parts kds.TCBParts) uint64 {
+		version, err := kds.ComposeTCBParts(parts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return uint64(version)
+	}
+	report := &spb.Report{
+		ReportedTcb:  compose(kds.TCBParts{BlSpl: 1, TeeSpl: 2, SnpSpl: 3, UcodeSpl: 4}),
+		CommittedTcb: compose(kds.TCBParts{BlSpl: 5, TeeSpl: 6, SnpSpl: 7, UcodeSpl: 8}),
+		LaunchTcb:    compose(kds.TCBParts{BlSpl: 9, TeeSpl: 10, SnpSpl: 11, UcodeSpl: 12}),
+	}
+	platformData := extractClaims(report).PlatformData
+	if got, want := platformData["committed_tcb"], (teetypes.SnpTcb{Bootloader: 5, Tee: 6, Snp: 7, Microcode: 8}); got != want {
+		t.Errorf("committed_tcb = %+v, want %+v", got, want)
+	}
+	if got, want := platformData["launch_tcb"], (teetypes.SnpTcb{Bootloader: 9, Tee: 10, Snp: 11, Microcode: 12}); got != want {
+		t.Errorf("launch_tcb = %+v, want %+v", got, want)
+	}
+}
+
 func TestVerifyEvidence_Errors(t *testing.T) {
 	if _, err := VerifyEvidence(SnpEvidence{AttestationReport: "x"}, teetypes.VerifyParams{}, Options{}); err == nil {
 		t.Fatal("missing vcek should fail")
