@@ -3,6 +3,7 @@ package snp
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
@@ -58,6 +59,30 @@ func TestVerifyReport_Milan(t *testing.T) {
 	bad[0x90] ^= 0xFF // flip a measurement byte
 	if _, err := VerifyReport(bad, vcek, teetypes.VerifyParams{}, teetypes.PlatformSNP, MinReportVersionAzure, Options{}); err == nil {
 		t.Fatal("tampered report should fail")
+	}
+}
+
+// TestVerifyReport_JudgesCertificatesAtNow checks Options.Now sets the time
+// the VCEK's validity is judged at, inclusive of both ends.
+func TestVerifyReport_JudgesCertificatesAtNow(t *testing.T) {
+	report, vcekDER := genoaFixture(t)
+	vcek, err := x509.ParseCertificate(vcekDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyAt := func(now time.Time) error {
+		_, err := VerifyReport(report, vcekDER, teetypes.VerifyParams{}, teetypes.PlatformSNP, MinReportVersion, Options{Now: now})
+		return err
+	}
+	for _, now := range []time.Time{vcek.NotBefore, vcek.NotAfter} {
+		if err := verifyAt(now); err != nil {
+			t.Errorf("at %s, within the VCEK's validity: %v", now, err)
+		}
+	}
+	for _, now := range []time.Time{vcek.NotBefore.Add(-time.Second), vcek.NotAfter.Add(time.Second)} {
+		if err := verifyAt(now); err == nil {
+			t.Errorf("at %s, outside the VCEK's validity: verified", now)
+		}
 	}
 }
 
