@@ -187,6 +187,27 @@ func TestSNPKMRFollowsTheTDXConvention(t *testing.T) {
 	}
 }
 
+// narrowRegister is a caller's Backend with an extendable register narrower
+// than Size, which the prefix walk cannot fold.
+type narrowRegister struct{}
+
+func (narrowRegister) Capability() Capability { return Capability{Registers: 1} }
+func (narrowRegister) String() string         { return "narrow" }
+func (narrowRegister) Binding(*teetypes.VerificationResult) ([]byte, error) {
+	return make([]byte, 32), nil
+}
+func (narrowRegister) Expect([]byte, []string) ([]byte, error) {
+	return bytes.Repeat([]byte{1}, 32), nil
+}
+
+func TestMatchBindingPrefixWithRefusesANarrowRegister(t *testing.T) {
+	claimed := []string{"sha256:" + strings.Repeat("ab", 32)}
+	k, err := MatchBindingPrefixWith(narrowRegister{}, nil, anchor, claimed)
+	if err == nil || !strings.Contains(err.Error(), "narrow carries") {
+		t.Fatalf("MatchBindingPrefixWith(narrow) = %d, %v, want a mismatch error", k, err)
+	}
+}
+
 // SNPKMR reads the registers the SEV-SNP verifier replayed from a real
 // provider kernel's report and log.
 func TestSNPKMRReadsAVerifiedReport(t *testing.T) {
