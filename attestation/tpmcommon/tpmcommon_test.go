@@ -20,24 +20,26 @@ import (
 var hclReportFixture []byte
 
 func buildTPMSAttest(nonce, pcrSelect, pcrDigest []byte) []byte {
-	var msg []byte
-	msg = append(msg, 0xFF, 0x54, 0x43, 0x47) // magic
-	msg = append(msg, 0x80, 0x18)             // type TPM_ST_ATTEST_QUOTE
-	msg = append(msg, 0x00, 0x00)             // qualifiedSigner size 0
-	var nlen [2]byte
-	binary.BigEndian.PutUint16(nlen[:], uint16(len(nonce)))
-	msg = append(msg, nlen[:]...)
+	return buildAttest(tpmSTAttestQuote, []uint16{tpmAlgSHA256}, nonce, pcrSelect, pcrDigest)
+}
+
+// buildAttest builds a TPMS_ATTEST with one PCR selection per bank, each using
+// pcrSelect (size byte then bitmap).
+func buildAttest(attestType uint16, banks []uint16, nonce, pcrSelect, pcrDigest []byte) []byte {
+	msg := binary.BigEndian.AppendUint32(nil, tpmAttestMagic)
+	msg = binary.BigEndian.AppendUint16(msg, attestType)
+	msg = append(msg, 0x00, 0x00) // qualifiedSigner size 0
+	msg = binary.BigEndian.AppendUint16(msg, uint16(len(nonce)))
 	msg = append(msg, nonce...)
-	msg = append(msg, make([]byte, 17)...)    // clockInfo
-	msg = append(msg, make([]byte, 8)...)     // firmwareVersion
-	msg = append(msg, 0x00, 0x00, 0x00, 0x01) // TPML_PCR_SELECTION count = 1
-	msg = append(msg, 0x00, 0x0B)             // hashAlg SHA-256
-	msg = append(msg, pcrSelect...)
-	var dlen [2]byte
-	binary.BigEndian.PutUint16(dlen[:], uint16(len(pcrDigest)))
-	msg = append(msg, dlen[:]...)
-	msg = append(msg, pcrDigest...)
-	return msg
+	msg = append(msg, make([]byte, 17)...) // clockInfo
+	msg = append(msg, make([]byte, 8)...)  // firmwareVersion
+	msg = binary.BigEndian.AppendUint32(msg, uint32(len(banks)))
+	for _, alg := range banks {
+		msg = binary.BigEndian.AppendUint16(msg, alg)
+		msg = append(msg, pcrSelect...)
+	}
+	msg = binary.BigEndian.AppendUint16(msg, uint16(len(pcrDigest)))
+	return append(msg, pcrDigest...)
 }
 
 func jwkVarData(t *testing.T, pub *rsa.PublicKey) []byte {
@@ -268,5 +270,109 @@ func TestApplyTPMClaimsPublishesOnlySignedPCRs(t *testing.T) {
 	sel, err := SignedPCRSelection(msg)
 	if err != nil || !slices.Equal(sel, []int{0, 8}) {
 		t.Errorf("SignedPCRSelection() = %v, %v, want [0 8]", sel, err)
+	}
+}
+
+// TestQuoteShapeRejected pins the quote shapes the PCR checks refuse: the
+// signature covers whatever TPMS_ATTEST the AK signed, so a certify or a
+// non-SHA-256 bank must not be read as a SHA-256 quote.
+func TestQuoteShapeRejected(t *testing.T) {
+	pcrs := zeroPCRs()
+	sel := []byte{3, 0xFF, 0x00, 0x00} // PCRs 0-7
+	digest := sha256.Sum256(make([]byte, 8*32))
+	notMagic := buildTPMSAttest(nil, sel, digest[:])
+	notMagic[0] = 0
+	tests := []struct {
+		name string
+		msg  []byte
+	}{
+		{"bad magic", notMagic},
+		{"certify type", buildAttest(0x8017, []uint16{tpmAlgSHA256}, nil, sel, digest[:])},
+		{"SHA-1 bank", buildAttest(tpmSTAttestQuote, []uint16{0x0004}, nil, sel, digest[:])},
+		{"SHA-384 bank", buildAttest(tpmSTAttestQuote, []uint16{0x000C}, nil, sel, digest[:])},
+		{"no bank", buildAttest(tpmSTAttestQuote, nil, nil, sel, digest[:])},
+		{"two SHA-256 banks", buildAttest(tpmSTAttestQuote, []uint16{tpmAlgSHA256, tpmAlgSHA256}, nil, sel, digest[:])},
+		{"SHA-1 then SHA-256", buildAttest(tpmSTAttestQuote, []uint16{0x0004, tpmAlgSHA256}, nil, sel, digest[:])},
+		{"truncated", buildTPMSAttest(nil, sel, digest[:])[:40]},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := VerifyTPMPCRs(tc.msg, pcrs); err == nil {
+				t.Error("VerifyTPMPCRs() = nil, want error")
+			}
+			if sel, err := SignedPCRSelection(tc.msg); err == nil {
+				t.Errorf("SignedPCRSelection() = %v, want error", sel)
+			}
+			if _, err := CheckPCRs(tc.msg, pcrs, map[int][]byte{0: pcrs[0]}); err == nil {
+				t.Error("CheckPCRs() = nil error, want error")
+			}
+		})
+	}
+	if err := VerifyTPMPCRs(buildTPMSAttest(nil, sel, digest[:]), pcrs); err != nil {
+		t.Fatalf("VerifyTPMPCRs(SHA-256 quote) = %v, want nil", err)
+	}
+}
+
+func TestCheckPCRs(t *testing.T) {
+	pcrs := make([][]byte, 24)
+	for i := range pcrs {
+		pcrs[i] = bytes.Repeat([]byte{byte(i)}, 32)
+	}
+	msg := buildTPMSAttest(nil, []byte{3, 0xFF, 0x00, 0x00}, make([]byte, 32)) // PCRs 0-7
+	rejects := []struct {
+		name string
+		pcrs [][]byte
+		pins map[int][]byte
+	}{
+		{"mismatch", pcrs, map[int][]byte{4: pcrs[5]}},
+		{"outside signed selection", pcrs, map[int][]byte{8: pcrs[8]}},
+		{"one inside one outside", pcrs, map[int][]byte{4: pcrs[4], 9: pcrs[9]}},
+		{"index out of range", pcrs, map[int][]byte{24: pcrs[0]}},
+		{"negative index", pcrs, map[int][]byte{-1: pcrs[0]}},
+		{"short pin", pcrs, map[int][]byte{4: pcrs[4][:31]}},
+		{"long pin", pcrs, map[int][]byte{4: append(bytes.Clone(pcrs[4]), 0)}},
+		{"selected PCR not supplied", pcrs[:4], map[int][]byte{6: pcrs[6]}},
+	}
+	for _, tc := range rejects {
+		t.Run(tc.name, func(t *testing.T) {
+			if m, err := CheckPCRs(msg, tc.pcrs, tc.pins); err == nil {
+				t.Fatalf("CheckPCRs(pins %v) = %v, nil, want error", tc.pins, m)
+			}
+		})
+	}
+
+	if m, err := CheckPCRs(msg, pcrs, nil); m != nil || err != nil {
+		t.Fatalf("CheckPCRs(no pins) = %v, %v, want nil, nil", m, err)
+	}
+	m, err := CheckPCRs(msg, pcrs, map[int][]byte{0: pcrs[0], 7: pcrs[7]})
+	if err != nil || m == nil || !*m {
+		t.Fatalf("CheckPCRs(matching pins) = %v, %v, want true, nil", m, err)
+	}
+}
+
+func TestVerifyHCLVarDataBinding(t *testing.T) {
+	varData := []byte(`{"keys":[]}`)
+	sum := sha256.Sum256(varData)
+	bound := append(sum[:], make([]byte, 32)...)
+	wrong := bytes.Clone(bound)
+	wrong[0] ^= 0xFF
+	tests := []struct {
+		name       string
+		reportData []byte
+		wantErr    bool
+	}{
+		{"bound", bound, false},
+		{"exactly 32 bytes", sum[:], false},
+		{"other var_data", wrong, true},
+		{"report_data shorter than 32 bytes", sum[:31], true},
+		{"empty report_data", nil, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := VerifyHCLVarDataBinding(tc.reportData, varData)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("VerifyHCLVarDataBinding() = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
 	}
 }

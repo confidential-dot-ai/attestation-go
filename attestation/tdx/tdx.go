@@ -196,6 +196,9 @@ func VerifyQuoteBytes(quoteBytes []byte, params teetypes.VerifyParams, platform 
 
 func validateOptions(params teetypes.VerifyParams) (*tvalidate.Options, error) {
 	opts := &tvalidate.Options{}
+	if len(params.ExpectedPCRs) > 0 {
+		return nil, fmt.Errorf("tdx: %d PCR pin(s) set but a TD quote carries no vTPM PCRs", len(params.ExpectedPCRs))
+	}
 	if d := params.ExpectedReportData; d != nil {
 		if len(d) > 64 {
 			return nil, fmt.Errorf("tdx: expected_report_data is %d bytes (max 64)", len(d))

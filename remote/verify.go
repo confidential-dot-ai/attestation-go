@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
@@ -334,18 +333,8 @@ func EnforcePCRs(evidence teetypes.AttestationEvidence, claims teetypes.Claims, 
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrPCRNotAllowed, err)
 	}
-	// Sorted so the error an operator sees is stable across runs.
-	for _, idx := range slices.Sorted(maps.Keys(pinned)) {
-		if !slices.Contains(signed, idx) {
-			return fmt.Errorf("%w: PCR[%d] is not in the quote's signed selection %v", ErrPCRNotAllowed, idx, signed)
-		}
-		got, err := claims.PCR(idx)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrPCRNotAllowed, err)
-		}
-		if !bytes.Equal(got, pinned[idx]) {
-			return fmt.Errorf("%w: PCR[%d] does not match", ErrPCRNotAllowed, idx)
-		}
+	if err := tpmcommon.CheckPCRPins(signed, claims.PCR, pinned); err != nil {
+		return fmt.Errorf("%w: %w", ErrPCRNotAllowed, err)
 	}
 	return nil
 }
@@ -353,21 +342,66 @@ func EnforcePCRs(evidence teetypes.AttestationEvidence, claims teetypes.Claims, 
 // signedPCRSelection reads the quote's PCR selection from the tpm_quote the
 // Azure evidence carries. The service verified the AK signature over these
 // same bytes, which is what makes the selection authoritative.
+//
+// The service reads tpm_quote and message by exact key and ignores unknown
+// members, while encoding/json folds case and keeps the last match. Each
+// member is therefore read by exact key and refused if it is repeated in any
+// case, so both sides read the same quote.
 func signedPCRSelection(evidence json.RawMessage) ([]int, error) {
-	var ev struct {
-		TPMQuote *tpmcommon.RawTPMQuote `json:"tpm_quote"`
-	}
-	if err := json.Unmarshal(evidence, &ev); err != nil {
+	quote, err := soleMember(evidence, "tpm_quote")
+	if err != nil {
 		return nil, fmt.Errorf("evidence: %w", err)
 	}
-	if ev.TPMQuote == nil {
-		return nil, fmt.Errorf("evidence carries no tpm_quote")
+	raw, err := soleMember(quote, "message")
+	if err != nil {
+		return nil, fmt.Errorf("tpm_quote: %w", err)
 	}
-	message, err := hex.DecodeString(ev.TPMQuote.Message)
+	var hexMessage string
+	if err := json.Unmarshal(raw, &hexMessage); err != nil {
+		return nil, fmt.Errorf("tpm_quote.message: %w", err)
+	}
+	message, err := hex.DecodeString(hexMessage)
 	if err != nil {
 		return nil, fmt.Errorf("tpm_quote.message hex: %w", err)
 	}
 	return tpmcommon.SignedPCRSelection(message)
+}
+
+// soleMember returns the value of the member of the JSON object spelled
+// exactly name. It refuses an object with no such member, or with more than
+// one member whose key equals name under case folding.
+func soleMember(object json.RawMessage, name string) (json.RawMessage, error) {
+	// Refuses truncated input and trailing data, which the walk below does not.
+	if !json.Valid(object) {
+		return nil, errors.New("invalid JSON")
+	}
+	dec := json.NewDecoder(bytes.NewReader(object))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, errors.New("not a JSON object")
+	}
+	var value json.RawMessage
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, _ := tok.(string)
+		var member json.RawMessage
+		if err := dec.Decode(&member); err != nil {
+			return nil, err
+		}
+		if !bytes.EqualFold([]byte(key), []byte(name)) {
+			continue
+		}
+		if key != name || value != nil {
+			return nil, fmt.Errorf("%q must appear once, spelled exactly; got %q", name, key)
+		}
+		value = member
+	}
+	if value == nil {
+		return nil, fmt.Errorf("no %q member", name)
+	}
+	return value, nil
 }
 
 // EnforceRTMRs requires each pinned register to byte-equal what the service
