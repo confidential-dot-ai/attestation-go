@@ -46,9 +46,11 @@ const (
 // --- TPM constants ---
 
 const (
-	tpmAlgRSA      = 0x0001
-	tpmAlgNull     = 0x0010
-	tpmAttestMagic = 0xFF544347 // "\xFFTCG"
+	tpmAlgRSA        = 0x0001
+	tpmAlgSHA256     = 0x000B
+	tpmAlgNull       = 0x0010
+	tpmAttestMagic   = 0xFF544347 // "\xFFTCG"
+	tpmSTAttestQuote = 0x8018
 )
 
 var rsaDefaultExponent = []byte{0x01, 0x00, 0x01}
@@ -431,9 +433,19 @@ func SignedPCRSelection(message []byte) ([]int, error) {
 	return selected, nil
 }
 
+// parseQuoteInfo reads the signed PCR selection and pcrDigest out of a
+// TPMS_ATTEST. It accepts only a TPM2_Quote over exactly one SHA-256 selection,
+// the one shape whose digest VerifyTPMPCRs can recompute from SHA-256 PCRs;
+// anything else the AK signed would be read with the wrong layout or bank.
 func parseQuoteInfo(message []byte) ([]int, []byte, error) {
 	if len(message) < 10 {
 		return nil, nil, fmt.Errorf("TPMS_ATTEST too short")
+	}
+	if magic := binary.BigEndian.Uint32(message[0:4]); magic != tpmAttestMagic {
+		return nil, nil, fmt.Errorf("invalid TPM attest magic 0x%08X", magic)
+	}
+	if typ := binary.BigEndian.Uint16(message[4:6]); typ != tpmSTAttestQuote {
+		return nil, nil, fmt.Errorf("TPMS_ATTEST type 0x%04X is not TPM_ST_ATTEST_QUOTE (0x%04X)", typ, tpmSTAttestQuote)
 	}
 	off := 6
 	signerSize, err := readBEU16(message, off, "qualifiedSigner size")
@@ -452,31 +464,36 @@ func parseQuoteInfo(message []byte) ([]int, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if count != 1 {
+		return nil, nil, fmt.Errorf("TPM quote has %d PCR selections, want exactly one SHA-256 selection", count)
+	}
 	off += 4
+	alg, err := readBEU16(message, off, "PCR hash alg")
+	if err != nil {
+		return nil, nil, err
+	}
+	if alg != tpmAlgSHA256 {
+		return nil, nil, fmt.Errorf("TPM quote PCR bank is hash alg 0x%04X, want SHA-256 (0x%04X)", alg, tpmAlgSHA256)
+	}
+	off += 2
+	if off >= len(message) {
+		return nil, nil, fmt.Errorf("truncated at PCR selection size")
+	}
+	selectSize := int(message[off])
+	off++
+	if off+selectSize > len(message) {
+		return nil, nil, fmt.Errorf("truncated at PCR selection bitmap")
+	}
 	var selected []int
-	for i := uint32(0); i < count; i++ {
-		if _, err := readBEU16(message, off, "PCR hash alg"); err != nil {
-			return nil, nil, err
-		}
-		off += 2
-		if off >= len(message) {
-			return nil, nil, fmt.Errorf("truncated at PCR selection size")
-		}
-		selectSize := int(message[off])
-		off++
-		if off+selectSize > len(message) {
-			return nil, nil, fmt.Errorf("truncated at PCR selection bitmap")
-		}
-		for byteIdx := 0; byteIdx < selectSize; byteIdx++ {
-			b := message[off+byteIdx]
-			for bit := 0; bit < 8; bit++ {
-				if b&(1<<uint(bit)) != 0 {
-					selected = append(selected, byteIdx*8+bit)
-				}
+	for byteIdx := 0; byteIdx < selectSize; byteIdx++ {
+		b := message[off+byteIdx]
+		for bit := 0; bit < 8; bit++ {
+			if b&(1<<uint(bit)) != 0 {
+				selected = append(selected, byteIdx*8+bit)
 			}
 		}
-		off += selectSize
 	}
+	off += selectSize
 	digestSize, err := readBEU16(message, off, "PCR digest size")
 	if err != nil {
 		return nil, nil, err
