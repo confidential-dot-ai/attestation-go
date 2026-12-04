@@ -139,6 +139,8 @@ materially weaker than both `snp.go`/`tdx.go` and the Rust reference:
   accepted (the envelope path pins VMPL 0). Rust hard-rejects `vmpl != 0` on
   every path.
 - `verify_tdx.go:17` passes empty validation options — **no debug gating**.
+- `verify_sev.go:13` still permits a **migration agent** (`MigrateMA: true`),
+  which the envelope path and Rust refuse.
 - Both run with zero-value verification options and no revocation checks.
   The SNP side has no `Getter`, so a missing VCEK is an error, not a KDS fetch.
 
