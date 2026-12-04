@@ -41,9 +41,12 @@ type VerifyOptions struct {
 	// evidence, for example server.GceEKRoots. Exactly one of TrustedAKs and
 	// TrustedAKRoots must be set.
 	TrustedAKRoots []*x509.Certificate
-	// AKIntermediates are extra intermediates for the AK certificate chain.
+	// AKIntermediates are extra intermediates for the AK certificate chain, for
+	// example server.GceEKIntermediates.
 	AKIntermediates []*x509.Certificate
-	// AllowNoTEE accepts evidence without a verified SEV-SNP or TDX report.
+	// AllowNoTEE accepts evidence whose event log declares neither SEV-SNP nor
+	// TDX and that carries no TEE report. Evidence from an SEV-SNP or TDX
+	// machine still needs its report.
 	AllowNoTEE bool
 	// ExpectedPCRs pins vTPM PCR values (SHA-256, 32 bytes) by index. They are
 	// checked against the SHA-256 quote, verified under the anchored AK; a pin

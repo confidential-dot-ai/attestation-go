@@ -2,15 +2,21 @@ package attestation
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
+	"math/big"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	pb "github.com/google/go-tpm-tools/proto/attest"
 	"github.com/google/go-tpm-tools/server"
@@ -94,6 +100,44 @@ func loadFixtureAK(t *testing.T) crypto.PublicKey {
 	return ak
 }
 
+// mintCert issues a certificate for pub. A nil parent makes it self-signed.
+func mintCert(t *testing.T, pub crypto.PublicKey, signer crypto.Signer, parent *x509.Certificate, isCA bool) *x509.Certificate {
+	t.Helper()
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: fmt.Sprintf("test %d", time.Now().UnixNano())},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  isCA,
+	}
+	if parent == nil {
+		parent = tmpl
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+func newCA(t *testing.T, parent *x509.Certificate, parentKey crypto.Signer) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parent == nil {
+		return mintCert(t, &key.PublicKey, key, nil, true), key
+	}
+	return mintCert(t, &key.PublicKey, parentKey, parent, true), key
+}
+
 func TestVerifyAttestationWithOptionsAnchor(t *testing.T) {
 	genuine, err := proto.Marshal(loadFixture(t))
 	if err != nil {
@@ -109,6 +153,18 @@ func TestVerifyAttestationWithOptionsAnchor(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixtureAK := loadFixtureAK(t)
+
+	// Forged evidence that also carries an AK certificate under its own CA
+	// chain: root, intermediate, AK.
+	root, rootKey := newCA(t, nil, nil)
+	intermediate, intermediateKey := newCA(t, root, rootKey)
+	certifiedAtt, certifiedKey := forge(t)
+	certifiedAtt.AkCert = mintCert(t, &certifiedKey.PublicKey, intermediateKey, intermediate, false).Raw
+	certified, err := proto.Marshal(certifiedAtt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherRoot, _ := newCA(t, nil, nil)
 
 	tests := []struct {
 		name     string
@@ -151,6 +207,29 @@ func TestVerifyAttestationWithOptionsAnchor(t *testing.T) {
 			wantErr:  "key not trusted",
 		},
 		{
+			name:     "certified evidence, its root and intermediate",
+			evidence: certified,
+			opts:     VerifyOptions{TrustedAKRoots: []*x509.Certificate{root}, AKIntermediates: []*x509.Certificate{intermediate}},
+		},
+		{
+			name:     "certified evidence, its root without the intermediate",
+			evidence: certified,
+			opts:     VerifyOptions{TrustedAKRoots: []*x509.Certificate{root}},
+			wantErr:  "did not chain to a trusted root",
+		},
+		{
+			name:     "certified evidence, unrelated root",
+			evidence: certified,
+			opts:     VerifyOptions{TrustedAKRoots: []*x509.Certificate{otherRoot}, AKIntermediates: []*x509.Certificate{intermediate}},
+			wantErr:  "did not chain to a trusted root",
+		},
+		{
+			name:     "certified evidence, enrolled AK pinned",
+			evidence: certified,
+			opts:     VerifyOptions{TrustedAKs: []crypto.PublicKey{fixtureAK}},
+			wantErr:  "key not trusted",
+		},
+		{
 			name:     "no anchor",
 			evidence: genuine,
 			wantErr:  "no trust mechanism",
@@ -189,6 +268,16 @@ func TestVerifyGceTechnologyNoTEE(t *testing.T) {
 	}
 	if err := verifyGceTechnology(att, fixtureNonce, nil, true); err != nil {
 		t.Errorf("verifyGceTechnology(no TEE report, allowNoTEE=true) = %v, want nil", err)
+	}
+}
+
+func TestParseTEEAttestationDeclaredTEEWithoutReport(t *testing.T) {
+	att := loadFixture(t)
+	att.TeeAttestation = nil
+	for _, tech := range []pb.GCEConfidentialTechnology{pb.GCEConfidentialTechnology_INTEL_TDX, pb.GCEConfidentialTechnology_AMD_SEV_SNP} {
+		if _, err := parseTEEAttestation(att, tech, true); err == nil {
+			t.Errorf("parseTEEAttestation(%v, no report, allowNoTEE=true) = nil error, want error", tech)
+		}
 	}
 }
 
