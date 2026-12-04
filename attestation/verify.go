@@ -2,6 +2,7 @@ package attestation
 
 import (
 	"crypto"
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"slices"
@@ -105,9 +106,14 @@ func checkPCRPins(attestation *pb.Attestation, akPub crypto.PublicKey, nonce []b
 			return fmt.Errorf("SHA-256 quote: %w", err)
 		}
 		// tpmquote.Verify requires the PCR map to hold exactly the signed
-		// selection, so its keys are that selection.
+		// selection, so its keys are that selection. It hashes the values
+		// concatenated, so a value of any other width could re-split the bank
+		// across indices under the same digest.
 		signed := make(map[int][]byte, len(q.GetPcrs().GetPcrs()))
 		for idx, v := range q.GetPcrs().GetPcrs() {
+			if len(v) != sha256.Size {
+				return fmt.Errorf("SHA-256 quote PCR[%d] is %d bytes, want %d", idx, len(v), sha256.Size)
+			}
 			signed[int(idx)] = v
 		}
 		selected := slices.Sorted(maps.Keys(signed))

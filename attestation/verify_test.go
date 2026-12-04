@@ -64,6 +64,13 @@ func TestVerifyAttestationWithPCRs(t *testing.T) {
 	forgedBank := proto.Clone(a).(*pb.Attestation)
 	sha256Quote(t, forgedBank).GetPcrs().GetPcrs()[4] = flipped
 
+	// Same concatenation, so the same signed digest, but PCR[4] now reads as
+	// the bank's PCR[5].
+	resplit := proto.Clone(a).(*pb.Attestation)
+	bank := sha256Quote(t, resplit).GetPcrs().GetPcrs()
+	pcr5 := bytes.Clone(bank[5])
+	bank[3], bank[4], bank[5] = append(bytes.Clone(bank[3]), pcr4...), pcr5, nil
+
 	noSHA256 := proto.Clone(a).(*pb.Attestation)
 	var kept []*tpmpb.Quote
 	for _, q := range noSHA256.GetQuotes() {
@@ -82,6 +89,7 @@ func TestVerifyAttestationWithPCRs(t *testing.T) {
 		{"index out of range", a, map[int][]byte{24: pcr4}},
 		{"short pin", a, map[int][]byte{4: pcr4[:31]}},
 		{"forged SHA-256 bank", forgedBank, map[int][]byte{4: flipped}},
+		{"re-split SHA-256 bank", resplit, map[int][]byte{4: pcr5}},
 		{"no SHA-256 quote", noSHA256, map[int][]byte{4: pcr4}},
 	}
 	for _, tc := range rejects {
