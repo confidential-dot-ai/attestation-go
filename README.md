@@ -129,8 +129,9 @@ When the expected digests are unknown, for example because the guest's
 journal may run ahead of the report, pin the registers the evidence claims
 instead. `snp.ReplayEventLog` replays the log up to the count the report
 commits to. The verifier then proves the report commits to those values, and
-`MatchBindingPrefixWith` decides whether they are bound to the anchor. Pinned
-alone, the claimed registers accept anything.
+`MatchBindingPrefixWith` decides whether the register it names is bound to
+the anchor. Every other claimed register stays unchecked unless you compare it
+yourself, and pinned alone, the claimed registers accept anything.
 
 ```go
 claimed, err := snp.ReplayEventLog(ev)

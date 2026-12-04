@@ -98,8 +98,9 @@ func checkKMRParams(params teetypes.VerifyParams, platform teetypes.PlatformType
 // runtimemeasure (a journal that may run ahead of the report) rather than by
 // value: pass these as VerifyParams.ExpectedMeasurementRegisters, so the
 // verifier checks the signed report commits to them, then decide with
-// runtimemeasure.VerifyBindingWith or MatchBindingPrefixWith. Pinned alone,
-// they accept whatever the guest measured.
+// runtimemeasure.VerifyBindingWith or MatchBindingPrefixWith. Those decide
+// one register; the others, and all of them when pinned alone, accept
+// whatever the guest measured.
 func ReplayEventLog(ev SnpEvidence) (*teetypes.MeasurementRegisters, error) {
 	if err := teetypes.CheckFieldSize("attestation_report", len(ev.AttestationReport)); err != nil {
 		return nil, fmt.Errorf("snp: %w", err)
