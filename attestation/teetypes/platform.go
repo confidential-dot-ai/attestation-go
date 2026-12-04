@@ -146,8 +146,10 @@ func (p PlatformType) HasVTPMQuote() bool {
 // and so the values Claims.RTMR reads.
 //
 // It is a family property: every TDX tag exposes them, cloud overlays
-// included. SEV-SNP has no runtime-extend register and commits its post-launch
-// identity at launch instead, so a register pin there asks for a check no
-// evidence can answer — a policy error, not something to skip. False for an
-// unknown tag, so such a pin fails closed.
+// included. SEV-SNP has no hardware runtime-extend register and commits its
+// post-launch identity at launch instead, so a register pin there asks for a
+// check no evidence can answer — a policy error, not something to skip. False
+// for an unknown tag, so such a pin fails closed. A bare-metal SNP kernel's
+// measurement registers are pinned through
+// VerifyParams.ExpectedMeasurementRegisters instead.
 func (p PlatformType) HasRegisters() bool { return p.Family() == FamilyTDX }
