@@ -3,9 +3,11 @@ package main
 // #include <stdlib.h>
 import "C"
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"unsafe"
 
@@ -60,7 +62,7 @@ func VerifyAttestationAnchoredFFI(attestationData *C.char, attestationLen C.int,
 }
 
 // parseAnchor reads the AK trust anchor: PEM CERTIFICATE blocks become AK
-// roots, PUBLIC KEY blocks become pinned AKs.
+// roots, PUBLIC KEY blocks become pinned AKs. Anything else is an error.
 func parseAnchor(data []byte) (attestation.VerifyOptions, error) {
 	var opts attestation.VerifyOptions
 	for {
@@ -85,6 +87,12 @@ func parseAnchor(data []byte) (attestation.VerifyOptions, error) {
 		default:
 			return opts, fmt.Errorf("unexpected PEM block %q in AK trust anchor", block.Type)
 		}
+	}
+	if len(bytes.TrimSpace(data)) != 0 {
+		return opts, errors.New("AK trust anchor has data that is not PEM")
+	}
+	if len(opts.TrustedAKs) == 0 && len(opts.TrustedAKRoots) == 0 {
+		return opts, errors.New("no AK trust anchor supplied")
 	}
 	return opts, nil
 }
