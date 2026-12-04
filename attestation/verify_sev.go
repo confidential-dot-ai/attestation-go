@@ -13,7 +13,7 @@ var defaultSevSnpGuestPolicy = sabi.SnpPolicy{
 	MigrateMA: true,
 }
 
-// verifySnpOpts allows for customizing the functionality of VerifyAttestation's SEV-SNP verification.
+// verifySnpOpts allows for customizing the functionality of VerifyAttestationWithOptions' SEV-SNP verification.
 type verifySnpOpts struct {
 	Validation   *validate.Options
 	Verification *sv.Options

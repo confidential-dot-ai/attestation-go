@@ -549,12 +549,15 @@ if err != nil {
     log.Fatal(err)
 }
 
-// Verify an attestation
-machineState, err := attestation.VerifyAttestation(
+// Verify an attestation against an AK trust anchor
+machineState, err := attestation.VerifyAttestationWithOptions(
     attestationBytes,
     "binarypb",
-    nonce,
-    teeNonce,
+    attestation.VerifyOptions{
+        Nonce:      nonce,
+        TEENonce:   teeNonce,
+        TrustedAKs: []crypto.PublicKey{enrolledAK},
+    },
 )
 if err != nil {
     log.Fatal(err)
@@ -564,11 +567,31 @@ if err != nil {
 fmt.Println("✅ Attestation successfully verified!")
 ```
 
-To pin vTPM PCRs (SHA-256) on this path, call
-`attestation.VerifyAttestationWithPCRs` with a `map[int][]byte` of pins. They
-are checked against the attestation's SHA-256 quote. That quote is signed by
-the AK the attestation itself carries, and nothing binds that AK to the TEE
-report, so these pins do not carry the hardware guarantee the `az-*` pins do.
+The attestation key (AK) needs a trust anchor; the AK public key carried in the
+evidence is never trusted on its own. Set exactly one of:
+
+- `TrustedAKs`: AK public keys you enrolled out of band, for example when the
+  machine was provisioned.
+- `TrustedAKRoots`: CA roots that sign the AK certificate in the evidence, for
+  example `server.GceEKRoots` with `AKIntermediates: server.GceEKIntermediates`
+  for the GCE `gceAK` key. The default `AK` key from `Attest` has no
+  certificate, so pin it with `TrustedAKs` instead.
+
+Evidence must also carry an SEV-SNP or TDX report that matches the event log.
+Set `AllowNoTEE` to accept TPM-only evidence from a machine whose event log
+declares neither technology.
+
+To pin vTPM PCRs (SHA-256), set `ExpectedPCRs` to a `map[int][]byte` of pins.
+They are checked against the SHA-256 quote, which must verify under the
+anchored AK. Nothing binds that AK to the TEE report, so these pins rest on the
+AK anchor, not on the hardware guarantee the `az-*` pins carry.
+
+`VerifyAttestationWithOptions` replaces `VerifyAttestation` and
+`VerifyAttestationWithPCRs`, which trusted the AK carried in the evidence. Pass
+their nonce, TEE nonce and pins as `Nonce`, `TEENonce` and `ExpectedPCRs`, plus
+an AK anchor. They also accepted evidence with no TEE report; set `AllowNoTEE`
+to keep accepting it. In the C library, `VerifyAttestationAnchoredFFI` replaces
+`VerifyAttestationFFI` and always requires the TEE report.
 
 ### Example Usage
 
@@ -585,9 +608,12 @@ if err != nil {
     log.Fatal(err)
 }
 
-// Verify with a fixed nonce
+// Verify with a fixed nonce and the AK enrolled for this machine
 nonce := []byte("fixed-deterministic-nonce-for-server")
-machineState, err := attestation.VerifyAttestation(attestationBytes, "binarypb", nonce, nil)
+machineState, err := attestation.VerifyAttestationWithOptions(attestationBytes, "binarypb", attestation.VerifyOptions{
+    Nonce:      nonce,
+    TrustedAKs: []crypto.PublicKey{enrolledAK},
+})
 if err != nil {
     log.Fatal(err)
 }
@@ -612,6 +638,12 @@ make install
 # Clean build artifacts
 make clean
 ```
+
+The library exports `VerifyAttestationAnchoredFFI`. Its last argument is a PEM
+buffer holding the AK trust anchor: `PUBLIC KEY` blocks for pinned AKs, or
+`CERTIFICATE` blocks for trusted AK CAs, not both. Each certificate is trusted
+as a chain anchor, so include any intermediate CA the evidence does not carry.
+Verification fails without an anchor, and the TEE report is always required.
 
 ## License
 
