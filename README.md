@@ -589,8 +589,9 @@ AK anchor, not on the hardware guarantee the `az-*` pins carry.
 `VerifyAttestationWithOptions` replaces `VerifyAttestation` and
 `VerifyAttestationWithPCRs`, which trusted the AK carried in the evidence. Pass
 their nonce, TEE nonce and pins as `Nonce`, `TEENonce` and `ExpectedPCRs`, plus
-an AK anchor. In the C library, `VerifyAttestationAnchoredFFI` replaces
-`VerifyAttestationFFI`.
+an AK anchor. They also accepted evidence with no TEE report; set `AllowNoTEE`
+to keep accepting it. In the C library, `VerifyAttestationAnchoredFFI` replaces
+`VerifyAttestationFFI` and always requires the TEE report.
 
 ### Example Usage
 
