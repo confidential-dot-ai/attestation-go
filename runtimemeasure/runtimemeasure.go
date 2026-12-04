@@ -17,14 +17,19 @@
 //   - Intel TDX has RTMR[3], a hardware append-only register. A guest seeds it
 //     with the anchor digest ([Seed]), then chains zero or more per-workload
 //     image extends on top ([Event], [Extend]). [Register] is the local device.
-//   - AMD SEV-SNP has no runtime-extend register. The launcher commits the
-//     anchor digest into the report's immutable HOSTDATA field at launch
-//     ([HostData]), and per-workload extends do not exist, so [Register]
+//   - AMD SEV-SNP has no hardware runtime-extend register. The launcher
+//     commits the anchor digest into the report's immutable HOSTDATA field at
+//     launch ([HostData]), and per-workload extends do not exist, so [Open]
 //     reports [ErrNoRegister] and Event/FromDigests do not apply.
+//   - A bare-metal SEV-SNP guest whose kernel provides measurement registers
+//     has 16 software registers, replayed from an event log the evidence
+//     carries. Only that kernel has them, which no platform tag says, so a
+//     caller selects them with [SNPKMR].
 //
-// Callers that only need "was this guest launched with my anchor" use
-// [VerifyBinding], which resolves the difference and never asks the caller
-// which platform it is on. Callers driving the register directly (an in-guest
+// Each of these is a [Backend]. Callers that only need "was this guest
+// launched with my anchor" use [VerifyBinding], which picks the backend with
+// [ForPlatform] and never asks the caller which platform it is on;
+// [VerifyBindingWith] takes an explicit one. Callers driving the register directly (an in-guest
 // measurer) use [Register], with [Journal] on top of it to keep those extends
 // exactly-once across restarts. Callers pinning which image booted, rather than
 // what it did afterwards, use [ImageIdentity].
@@ -119,8 +124,8 @@ const HostDataSize = 32
 //
 //	HOSTDATA = SHA256(anchor)
 //
-// It is the SNP counterpart of [Seed]. SNP has no runtime-extend register, so
-// instead of a measured initrd extending the digest after launch, the
+// It is the SNP counterpart of [Seed]. SNP has no hardware runtime-extend
+// register, so instead of a measured initrd extending the digest after launch, the
 // (untrusted) launcher commits it at launch. The host can set any value, but a
 // verifier that checks HOSTDATA against the anchor it expects rejects a
 // wrong-anchor launch, exactly as it would reject a wrong RTMR[3]. A guest

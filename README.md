@@ -41,8 +41,8 @@ Packages: `teeverify` (dispatcher) · `snp`, `tdx` (bare-metal) · `azsnp`, `azt
 On `az-snp` and `az-tdx`, `VerifyParams.ExpectedPCRs` pins vTPM PCRs (SHA-256,
 by index) and sets `res.PCRsMatch`. Only a `TPM2_Quote` over one SHA-256 bank
 is accepted, and a pin outside the quote's signed selection is refused.
-`teeverify` also refuses PCR pins for a platform without a vTPM quote; the
-`snp` package ignores them, so call it through `teeverify`.
+`teeverify`, `snp` and `tdx` refuse PCR pins for a platform without a vTPM
+quote.
 
 Bare SNP reports can fetch their missing VCEK with a caller-supplied getter.
 To reuse certificates across processes, opt into the disk cache with a directory
@@ -63,6 +63,30 @@ caching, and write failures leave successful fetches usable. The library chooses
 no default directory or environment variable; a nil getter stays nil so an
 offline configuration cannot enable network fetching implicitly.
 
+### Kernel measurement registers (bare-metal SEV-SNP)
+
+A guest kernel with measurement registers holds 16 SHA-384 registers and logs
+every extend. It writes `REPORT_DATA = H || C`, a commitment to the event
+count, the registers and the requester's 64 bytes, and the evidence carries
+the log as `event_log`, in the JSON attestation-rs uses. Set
+`ExpectedMeasurementRegisters` to verify it:
+
+```go
+res, err := teeverify.Verify(evidenceJSON, teetypes.VerifyParams{
+    ExpectedReportData:           callerData,    // the exact 64 bytes the requester passed
+    ExpectedLaunchDigest:         providerImage, // an image whose kernel provides the registers
+    ExpectedMeasurementRegisters: expected,      // index order; registers past the list must be zero
+})
+registers, err := res.Claims.MeasurementRegisters()
+```
+
+The verifier replays the log, checks the commitment and the values, and
+returns an error on any mismatch. Pin only provider images: on any other image
+guest root writes `REPORT_DATA` and can forge every register. az-snp, gcp-snp
+and TDX refuse the mode. In the guest, call
+`snp.AttachEventLog(&evidence, snp.EventLogPath)` right after requesting the
+report.
+
 ## Runtime measurement (`runtimemeasure`)
 
 Launch measurement covers what booted. Runtime measurement covers what the
@@ -74,11 +98,12 @@ binding functions hash those bytes and do not interpret them.
 The two families express all this differently, and this package is the seam
 that hides the difference:
 
-| | Intel TDX | AMD SEV-SNP |
-|---|---|---|
-| Where the binding lives | RTMR[3], hardware append-only | HOSTDATA, fixed at launch |
-| Width | 48 bytes (SHA-384) | 32 bytes (SHA-256) |
-| Per-workload extends | Yes | None — `ErrNoRegister` |
+| | Intel TDX | AMD SEV-SNP | SEV-SNP kernel registers |
+|---|---|---|---|
+| Where the binding lives | RTMR[3], hardware append-only | HOSTDATA, fixed at launch | One of 16 kernel registers, replayed from the evidence's log |
+| Width | 48 bytes (SHA-384) | 32 bytes (SHA-256) | 48 bytes (SHA-384) |
+| Per-workload extends | Yes | None — `ErrNoRegister` | Yes, by the kernel |
+| `Backend` | `TDXRTMR3` | `SNPHostData` | `SNPKMR{Index: i}` |
 
 Callers asking "was this guest launched with my anchor" never branch on
 platform:
@@ -89,6 +114,36 @@ import "github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 // res is a *teetypes.VerificationResult from teeverify.Verify.
 // Pass nil digests for a guest that runs no workload measurer.
 err := runtimemeasure.VerifyBinding(res, anchor, workloadDigests)
+```
+
+`VerifyBinding` picks the backend with `ForPlatform`, which never returns
+`SNPKMR`: only a kernel with the provider has those registers, and no platform
+tag says so. Select it explicitly. The register follows the TDX convention:
+a `Seed` from the anchor, then one `Event` per workload. The verifier requires
+every register to equal its `ExpectedMeasurementRegisters` entry, so `Expect`
+computes the pin and `VerifyBindingWith` reads it back from the result. This
+library has no in-guest extend for these registers; the kernel does that.
+
+```go
+kmr := runtimemeasure.SNPKMR{Index: 0}
+pin, err := kmr.Expect(anchor, workloadDigests) // ExpectedMeasurementRegisters[0]
+// ... verify with that pin, then:
+err = runtimemeasure.VerifyBindingWith(kmr, res, anchor, workloadDigests)
+```
+
+When the expected digests are unknown, for example because the guest's
+journal may run ahead of the report, pin the registers the evidence claims
+instead. `snp.ReplayEventLog` replays the log up to the count the report
+commits to. The verifier then proves the report commits to those values, and
+`MatchBindingPrefixWith` decides whether the register it names is bound to
+the anchor. Every other claimed register stays unchecked unless you compare it
+yourself, and pinned alone, the claimed registers accept anything.
+
+```go
+claimed, err := snp.ReplayEventLog(ev)
+params.ExpectedMeasurementRegisters = claimed.Registers
+res, err := snp.VerifyEvidence(ev, params, opts)
+k, err := runtimemeasure.MatchBindingPrefixWith(kmr, res, anchor, journal)
 ```
 
 An in-guest measurer drives the register directly. `Open` returns
@@ -125,7 +180,7 @@ A verifier of a measuring guest needs the guest's list to interpret RTMR[3].
 `MatchBindingPrefix` replays it: it returns the `k` for which RTMR[3] equals
 the anchor seed extended with the first `k` digests. The journal records
 before it extends, so the list may run ahead of the quote; only that prefix is
-proven. SEV-SNP has no extends, so `k` is always 0 there.
+proven. HOSTDATA takes no extends, so `k` is always 0 there.
 
 ```go
 list, err := runtimemeasure.ReadJournal("/run/measured")
@@ -447,7 +502,8 @@ prefix were not quoted and are not judged. A pin without `AcceptExtension`
 still requires the bare seed; `func(string) error { return nil }` accepts any
 list that replays. A list over 256 entries or holding a non-canonical digest is
 refused. SEV-SNP has no
-runtime extends: marshaling omits a list there, parsing refuses one, and
+runtime extends here (kernel measurement registers do not travel in the
+extension): marshaling omits a list there, parsing refuses one, and
 `VerifyWithService` ignores one. `VerifyOffline` does not replay the list; a
 caller pinning an anchor or launch file digest passes `att.RuntimeExtensions`
 to `remote.EnforceImagesWithRuntimeLog`.

@@ -85,12 +85,51 @@ type VerifyParams struct {
 	// non-nil must equal RTMR[i]; nil entries are not checked. Each non-nil
 	// entry must be 48 bytes. TDX-only; ignored for SNP.
 	ExpectedRTMRs [][]byte
+	// ExpectedMeasurementRegisters, if non-nil, selects kernel measurement
+	// register mode on bare-metal SEV-SNP (see [MeasurementRegisters]) and
+	// lists the expected final values in index order: at most
+	// MeasurementRegisterCount entries of 48 bytes, with every register past
+	// the list expected zero, so an empty non-nil slice expects all zero.
+	// REPORT_DATA must then commit to the evidence's event log and to
+	// ExpectedReportData, which must be the exact 64 bytes the requester
+	// passed. ExpectedLaunchDigest is required. Other platforms refuse it.
+	//
+	// ExpectedLaunchDigest must be an image whose kernel provides the
+	// registers: on any other image guest root chooses REPORT_DATA and can
+	// forge every register. A debug guest, or a host on firmware below a sound
+	// MinTCB, can forge them too.
+	ExpectedMeasurementRegisters [][]byte
 	// ExpectedPCRs, if set, pins vTPM PCR values (SHA-256, 32 bytes) by index
 	// 0..PCRCount-1. A pin on a PCR outside the quote's signed selection is
-	// refused, and so is any pin teeverify or tdx receives for a platform
-	// without a vTPM quote (see PlatformType.HasVTPMQuote); a direct snp call
-	// ignores it. A mismatch is returned as an error, not a false result.
+	// refused, and so is any pin for a platform without a vTPM quote (see
+	// PlatformType.HasVTPMQuote). A mismatch is returned as an error, not a
+	// false result.
 	ExpectedPCRs map[int][]byte
+}
+
+// CheckMeasurementRegisters refuses ExpectedMeasurementRegisters on any
+// platform but bare-metal snp. A verifier for another platform has no
+// registers to compare, and ignoring the pin would pass evidence nobody
+// checked against it.
+func (p VerifyParams) CheckMeasurementRegisters(platform PlatformType) error {
+	if p.ExpectedMeasurementRegisters == nil || NormalizePlatform(string(platform)) == PlatformSNP {
+		return nil
+	}
+	return fmt.Errorf("measurement registers are verified on bare-metal snp only, not %q", platform)
+}
+
+// MeasurementRegisterCount is how many kernel measurement registers a
+// bare-metal SEV-SNP guest kernel holds.
+const MeasurementRegisterCount = 16
+
+// MeasurementRegisters are a bare-metal SEV-SNP guest kernel's measurement
+// registers as one report commits to them: the replay of the first
+// EventCount entries of the kernel's event log. Each register is a SHA-384
+// chain, so Registers holds MeasurementRegisterCount values of 48 bytes. The
+// JSON shape is attestation-rs's.
+type MeasurementRegisters struct {
+	EventCount uint32   `json:"event_count"`
+	Registers  [][]byte `json:"registers"`
 }
 
 // VerificationResult is the outcome of verification. The caller decides
@@ -138,6 +177,9 @@ type VerificationResult struct {
 	// recorded in the CCEL. Pin RTMR[3] via VerifyParams.ExpectedRTMRs — that is
 	// checked against the signed quote — rather than relying on this field.
 	RTMR3ReplayMatch *bool `json:"rtmr3_replay_match,omitempty"`
+	// MeasurementRegistersMatch is nil outside kernel measurement register
+	// mode, else true (a mismatch is returned as an error, not false).
+	MeasurementRegistersMatch *bool `json:"measurement_registers_match,omitempty"`
 	// TCBStatus carries platform-specific collateral/TCB details (TDX DCAP).
 	TCBStatus *DcapVerificationStatus `json:"tcb_status,omitempty"`
 }
@@ -199,6 +241,40 @@ func (c Claims) RTMR(i int) ([]byte, error) {
 		return nil, fmt.Errorf("%s %w", key, err)
 	}
 	return b, nil
+}
+
+// MeasurementRegisters returns the kernel measurement registers the claims
+// report, as a verifier in measurement register mode recorded them under
+// platform_data["measurement_registers"]. Absent or malformed is an error, so
+// a caller pinning a register fails closed. Pin through
+// VerifyParams.ExpectedMeasurementRegisters, which the verifier checks
+// against the signed report; use this accessor to read verified claims.
+func (c Claims) MeasurementRegisters() (MeasurementRegisters, error) {
+	v, ok := c.PlatformData["measurement_registers"]
+	if !ok || v == nil {
+		return MeasurementRegisters{}, fmt.Errorf("claims carry no measurement_registers")
+	}
+	// A verifier records the struct; claims that crossed the wire hold the
+	// JSON tree. Re-encoding reads both through the one strict decoder.
+	b, err := json.Marshal(v)
+	if err != nil {
+		return MeasurementRegisters{}, fmt.Errorf("measurement_registers: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var m MeasurementRegisters
+	if err := dec.Decode(&m); err != nil {
+		return MeasurementRegisters{}, fmt.Errorf("measurement_registers: %w", err)
+	}
+	if len(m.Registers) != MeasurementRegisterCount {
+		return MeasurementRegisters{}, fmt.Errorf("measurement_registers holds %d registers, want %d", len(m.Registers), MeasurementRegisterCount)
+	}
+	for i, r := range m.Registers {
+		if len(r) != sha512.Size384 {
+			return MeasurementRegisters{}, fmt.Errorf("measurement register %d is %d bytes, want %d", i, len(r), sha512.Size384)
+		}
+	}
+	return m, nil
 }
 
 // LaunchMeasurement returns the 48-byte launch digest the claims report: MR_TD

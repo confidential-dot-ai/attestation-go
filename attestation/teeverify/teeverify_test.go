@@ -2,11 +2,15 @@ package teeverify
 
 import (
 	"context"
+	"crypto/sha512"
 	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +20,10 @@ import (
 	test "github.com/google/go-sev-guest/testing"
 	"github.com/google/go-sev-guest/verify/trust"
 
+	"github.com/confidential-dot-ai/attestation-go/attestation/azsnp"
+	"github.com/confidential-dot-ai/attestation-go/attestation/aztdx"
 	"github.com/confidential-dot-ai/attestation-go/attestation/snp"
+	"github.com/confidential-dot-ai/attestation-go/attestation/tdx"
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 )
 
@@ -216,6 +223,88 @@ func snpGenoaFixture(t *testing.T) (report, vcek []byte) {
 		t.Fatal(err)
 	}
 	return report, vcek
+}
+
+// A bare-metal envelope in the JSON attestation-rs reads and writes verifies
+// in measurement register mode; the cloud tags refuse the mode.
+func TestVerifyWithOptions_MeasurementRegisters(t *testing.T) {
+	read := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join("..", "snp", "testdata", "kmr", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	report, log := read("kmr-full-report.bin"), read("kmr-full-event-log.bin")
+	inner := fmt.Sprintf(`{"attestation_report":%q,"cert_chain":{"vcek":%q},"event_log":%q}`,
+		base64.StdEncoding.EncodeToString(report),
+		base64.StdEncoding.EncodeToString(read("kmr-vcek.der")),
+		base64.StdEncoding.EncodeToString(log))
+	rp, err := abi.ReportToProto(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registers := make([][]byte, teetypes.MeasurementRegisterCount)
+	for i := range registers {
+		registers[i] = make([]byte, sha512.Size384)
+	}
+	for at := 0; at < len(log); at += 49 {
+		h := sha512.New384()
+		h.Write(registers[log[at]])
+		h.Write(log[at+1 : at+49])
+		registers[log[at]] = h.Sum(nil)
+	}
+	params := teetypes.VerifyParams{
+		ExpectedReportData:           read("kmr-full-caller-data.bin"),
+		ExpectedLaunchDigest:         rp.GetMeasurement(),
+		ExpectedMeasurementRegisters: registers,
+	}
+	opts := Options{SNP: snp.Options{Now: time.Unix(1_792_454_400, 0)}}
+
+	env := []byte(`{"platform":"snp","evidence":` + inner + `}`)
+	res, err := VerifyWithOptions(env, params, opts)
+	if err != nil {
+		t.Fatalf("VerifyWithOptions(snp) = %v", err)
+	}
+	if got, err := res.Claims.MeasurementRegisters(); err != nil || got.EventCount != 4096 {
+		t.Fatalf("MeasurementRegisters() = %v, %v, want 4096 events", got, err)
+	}
+	// Outside the mode, REPORT_DATA is the commitment, not the caller's bytes.
+	plain := teetypes.VerifyParams{ExpectedReportData: params.ExpectedReportData, ExpectedLaunchDigest: params.ExpectedLaunchDigest}
+	if _, err := VerifyWithOptions(env, plain, opts); err == nil {
+		t.Fatal("the caller's bytes matched REPORT_DATA outside measurement register mode")
+	}
+
+	for _, tc := range []struct {
+		name string
+		env  []byte
+	}{
+		{"gcp-snp", []byte(`{"platform":"gcp-snp","evidence":` + inner + `}`)},
+		{"az-snp", azSnpEnvelope},
+		{"az-tdx", azTdxEnvelope},
+		{"tdx", []byte(`{"platform":"tdx","evidence":{"quote":""}}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := VerifyWithOptions(tc.env, params, opts); err == nil || !strings.Contains(err.Error(), "bare-metal") {
+				t.Fatalf("VerifyWithOptions(%s) = %v, want a bare-metal-only refusal", tc.name, err)
+			}
+		})
+	}
+
+	// The per-platform entry points are exported, so each refuses on its own.
+	for name, verify := range map[string]func() error{
+		"azsnp": func() error { _, err := azsnp.VerifyEvidence(nil, params, snp.Options{}); return err },
+		"aztdx": func() error { _, err := aztdx.VerifyEvidence(nil, params, tdx.Options{}); return err },
+		"tdx":   func() error { _, err := tdx.VerifyEvidence(tdx.TdxEvidence{}, params, tdx.Options{}); return err },
+		"tdx quote tagged snp": func() error {
+			_, err := tdx.VerifyQuoteBytes(tdxQuote, params, teetypes.PlatformSNP, tdx.Options{})
+			return err
+		},
+	} {
+		if err := verify(); err == nil || !strings.Contains(err.Error(), "bare-metal") {
+			t.Errorf("%s.VerifyEvidence() = %v, want a bare-metal-only refusal", name, err)
+		}
+	}
 }
 
 // TestVerify_PCRPinsNeedVTPMQuote refuses a PCR pin on a platform whose

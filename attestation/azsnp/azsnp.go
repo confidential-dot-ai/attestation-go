@@ -95,6 +95,9 @@ func decode(ev azSnpEvidence) (*decoded, error) {
 // zero value verifies offline; pass a Getter with CheckRevocations to enable
 // VCEK revocation checks — previously this path could never reach them.
 func VerifyEvidence(inner []byte, params teetypes.VerifyParams, opts snp.Options) (*teetypes.VerificationResult, error) {
+	if err := params.CheckMeasurementRegisters(teetypes.PlatformAzSNP); err != nil {
+		return nil, fmt.Errorf("az-snp: %w", err)
+	}
 	var ev azSnpEvidence
 	if err := json.Unmarshal(inner, &ev); err != nil {
 		return nil, fmt.Errorf("parsing az-snp evidence: %w", err)

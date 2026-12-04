@@ -60,6 +60,9 @@ type Options struct {
 // normalized claims. When the envelope carries a CCEL event log, it is replayed
 // against the quote's RTMRs (see ccel.go) to bind the log to the signed quote.
 func VerifyEvidence(ev TdxEvidence, params teetypes.VerifyParams, opts Options) (*teetypes.VerificationResult, error) {
+	if err := params.CheckMeasurementRegisters(teetypes.PlatformTDX); err != nil {
+		return nil, fmt.Errorf("tdx: %w", err)
+	}
 	if err := teetypes.CheckFieldSize("quote", len(ev.Quote)); err != nil {
 		return nil, fmt.Errorf("tdx: %w", err)
 	}
@@ -101,6 +104,10 @@ func VerifyEvidence(ev TdxEvidence, params teetypes.VerifyParams, opts Options) 
 // verify) and field/policy validation (go-tdx-guest validate), then extracts
 // claims. Shared by the tdx and aztdx packages.
 func VerifyQuoteBytes(quoteBytes []byte, params teetypes.VerifyParams, platform teetypes.PlatformType, opts Options) (*teetypes.VerificationResult, error) {
+	// Checked as TDX whatever the tag: a TDX quote never carries the registers.
+	if err := params.CheckMeasurementRegisters(teetypes.PlatformTDX); err != nil {
+		return nil, fmt.Errorf("tdx: %w", err)
+	}
 	anyQuote, err := tabi.QuoteToProto(quoteBytes)
 	if err != nil {
 		return nil, fmt.Errorf("tdx: parsing quote: %w", err)

@@ -83,6 +83,9 @@ func decode(ev azTdxEvidence) (*tpmcommon.HCLReport, []byte, *tpmcommon.TPMQuote
 // (collateral, verification time). Mirrors attestation-rs
 // az_tdx::verify::verify_evidence.
 func VerifyEvidence(inner []byte, params teetypes.VerifyParams, opts tdx.Options) (*teetypes.VerificationResult, error) {
+	if err := params.CheckMeasurementRegisters(teetypes.PlatformAzTDX); err != nil {
+		return nil, fmt.Errorf("az-tdx: %w", err)
+	}
 	var ev azTdxEvidence
 	if err := json.Unmarshal(inner, &ev); err != nil {
 		return nil, fmt.Errorf("parsing az-tdx evidence: %w", err)
