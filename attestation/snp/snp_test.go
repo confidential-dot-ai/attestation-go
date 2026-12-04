@@ -334,7 +334,7 @@ func TestValidateOptions(t *testing.T) {
 		if opts.VMPL == nil || *opts.VMPL != 0 {
 			t.Errorf("VMPL = %v, want 0", opts.VMPL)
 		}
-		if !opts.GuestPolicy.SMT || !opts.GuestPolicy.MigrateMA || opts.GuestPolicy.Debug {
+		if !opts.GuestPolicy.SMT || opts.GuestPolicy.MigrateMA || opts.GuestPolicy.Debug {
 			t.Errorf("unexpected default guest policy: %+v", opts.GuestPolicy)
 		}
 		if opts.ReportData != nil || opts.HostData != nil {
@@ -372,8 +372,8 @@ func TestValidateOptions(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := kds.TCBVersionV0{BlSpl: 1, TeeSpl: 2, SnpSpl: 3, UcodeSpl: 4}
-		if opts.MinimumTCB != want {
-			t.Errorf("MinimumTCB = %v, want %v", opts.MinimumTCB, want)
+		if opts.MinimumTCB != want || opts.MinimumLaunchTCB != want {
+			t.Errorf("MinimumTCB, MinimumLaunchTCB = %v, %v, want %v for both", opts.MinimumTCB, opts.MinimumLaunchTCB, want)
 		}
 	})
 

@@ -246,14 +246,8 @@ func VerifyReportContext(ctx context.Context, reportBytes, vcekDER []byte, param
 		return nil, fmt.Errorf("snp: hardware verification failed: %w", err)
 	}
 
-	// Field/policy validation: VMPL==0, debug policy, report_data, host_data,
-	// minimum TCB. Maps teetypes.VerifyParams onto validate.Options.
-	vOpts, err := validateOptions(params)
-	if err != nil {
+	if err := validateAttestation(attestation, params); err != nil {
 		return nil, err
-	}
-	if err := validate.SnpAttestation(attestation, vOpts); err != nil {
-		return nil, fmt.Errorf("snp: policy validation failed: %w", err)
 	}
 
 	res := &teetypes.VerificationResult{
@@ -274,17 +268,36 @@ func VerifyReportContext(ctx context.Context, reportBytes, vcekDER []byte, param
 	return res, nil
 }
 
+// validateAttestation checks the report's fields against params: go-sev-guest's
+// validation (VMPL, guest policy, report_data, host_data, measurement, TCB
+// relations and the reported and launch TCB floors), then the committed TCB
+// floor, which validate.Options cannot express. attestation-rs floors all three.
+func validateAttestation(attestation *spb.Attestation, params teetypes.VerifyParams) error {
+	vOpts, err := validateOptions(params)
+	if err != nil {
+		return err
+	}
+	if err := validate.SnpAttestation(attestation, vOpts); err != nil {
+		return fmt.Errorf("snp: policy validation failed: %w", err)
+	}
+	if floor := vOpts.MinimumTCB; floor != nil {
+		committed := kds.DecomposeTCBVersionV0(attestation.GetReport().GetCommittedTcb())
+		if !floor.LE(committed) {
+			return fmt.Errorf("snp: policy validation failed: the report's COMMITTED_TCB %s is below the policy minimum TCB %s in at least one component", committed, floor)
+		}
+	}
+	return nil
+}
+
 // validateOptions maps VerifyParams onto go-sev-guest validate.Options. The
-// guest policy is the most-permissive maximum except Debug, which is gated by
-// AllowDebug; VMPL is pinned to 0 (matching attestation-rs).
+// guest policy allows SMT, gates Debug on AllowDebug and refuses a migration
+// agent; VMPL is pinned to 0. All three match attestation-rs.
 func validateOptions(params teetypes.VerifyParams) (*validate.Options, error) {
 	vmpl0 := 0
 	opts := &validate.Options{
 		GuestPolicy: abi.SnpPolicy{
-			SMT:          true,
-			MigrateMA:    true,
-			Debug:        params.AllowDebug,
-			SingleSocket: false,
+			SMT:   true,
+			Debug: params.AllowDebug,
 		},
 		// Match attestation-rs, which has no committed==current requirement:
 		// hosts routinely run not-yet-committed firmware (committed < current).
@@ -317,12 +330,14 @@ func validateOptions(params teetypes.VerifyParams) (*validate.Options, error) {
 		if t.FMC != nil {
 			return nil, fmt.Errorf("snp: MinTCB.FMC floors the Turin FMC SPL, which Milan and Genoa reports do not carry")
 		}
-		opts.MinimumTCB = kds.TCBVersionV0{
+		floor := kds.TCBVersionV0{
 			BlSpl:    t.Bootloader,
 			TeeSpl:   t.Tee,
 			SnpSpl:   t.Snp,
 			UcodeSpl: t.Microcode,
 		}
+		opts.MinimumTCB = floor
+		opts.MinimumLaunchTCB = floor
 	}
 	return opts, nil
 }
