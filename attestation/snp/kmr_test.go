@@ -436,6 +436,23 @@ func TestVerifyEvidence_KMRRejects(t *testing.T) {
 	}
 }
 
+func TestVerifyEvidence_KMREventLogMustBeStrictBase64(t *testing.T) {
+	for _, tc := range []struct{ name, log string }{
+		{"not base64", "!!!!"},
+		{"nonzero trailing bits", "AB=="},
+		{"missing padding", "AA"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := kmrEvidence(kmrReport, nil)
+			ev.EventLog = tc.log
+			res, err := VerifyEvidence(ev, kmrParams(t), Options{Now: kmrAt})
+			if err == nil || !strings.Contains(err.Error(), "decoding event_log") {
+				t.Fatalf("VerifyEvidence() = %v, %v, want a decoding error", res, err)
+			}
+		})
+	}
+}
+
 func TestVerifyEvidence_KMREntryPastTheCountChangesNothing(t *testing.T) {
 	longer := append(bytes.Clone(kmrEventLog), kmrEntry(3, 9)...)
 	res, err := verifyKMRFixture(kmrReport, longer, kmrParams(t))

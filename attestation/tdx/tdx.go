@@ -104,6 +104,9 @@ func VerifyEvidence(ev TdxEvidence, params teetypes.VerifyParams, opts Options) 
 // verify) and field/policy validation (go-tdx-guest validate), then extracts
 // claims. Shared by the tdx and aztdx packages.
 func VerifyQuoteBytes(quoteBytes []byte, params teetypes.VerifyParams, platform teetypes.PlatformType, opts Options) (*teetypes.VerificationResult, error) {
+	if err := params.CheckMeasurementRegisters(platform); err != nil {
+		return nil, fmt.Errorf("tdx: %w", err)
+	}
 	anyQuote, err := tabi.QuoteToProto(quoteBytes)
 	if err != nil {
 		return nil, fmt.Errorf("tdx: parsing quote: %w", err)
