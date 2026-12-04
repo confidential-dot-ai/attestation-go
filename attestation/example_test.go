@@ -1,7 +1,10 @@
 package attestation_test
 
 import (
+	"crypto"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"flag"
 	"fmt"
 	"log"
@@ -13,7 +16,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation"
 )
 
-func ExampleVerifyAttestation() {
+func ExampleVerifyAttestationWithOptions() {
 	// Define command-line flags
 	inputFile := flag.String("file", "testdata/attestation.txt", "Path to the base64-encoded attestation file")
 	verbose := flag.Bool("verbose", false, "Print verbose output")
@@ -37,10 +40,25 @@ func ExampleVerifyAttestation() {
 	nonce := []byte("fixed-deterministic-nonce-for-server")
 	fmt.Printf("Using nonce from server: %s\n", string(nonce))
 
-	// Verify the attestation
-	// Since it's a TDX attestation and we're not using a specific TEE nonce,
-	// we'll pass nil for teeNonce and let the verifier use the main nonce for TEE verification
-	machineState, err := attestation.VerifyAttestation(attestationBytes, "binarypb", nonce, nil)
+	// Pin the AK enrolled out of band for this machine, never the one in the evidence.
+	akPEM, err := os.ReadFile("testdata/ak_pub.pem")
+	if err != nil {
+		log.Fatalf("Failed to read AK: %v", err)
+	}
+	block, _ := pem.Decode(akPEM)
+	if block == nil {
+		log.Fatal("No PEM block in AK file")
+	}
+	ak, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		log.Fatalf("Failed to parse AK: %v", err)
+	}
+
+	// With no TEENonce, the TDX report must carry the main nonce.
+	machineState, err := attestation.VerifyAttestationWithOptions(attestationBytes, "binarypb", attestation.VerifyOptions{
+		Nonce:      nonce,
+		TrustedAKs: []crypto.PublicKey{ak},
+	})
 	if err != nil {
 		log.Fatalf("Attestation verification failed: %v", err)
 	}

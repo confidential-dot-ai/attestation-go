@@ -3,6 +3,8 @@ package attestation
 import (
 	"crypto"
 	"crypto/sha256"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -26,23 +28,35 @@ var (
 	unmarshalOptions = prototext.UnmarshalOptions{DiscardUnknown: true}
 )
 
-// VerifyAttestation verifies a remote attestation report.
-// It takes the attestation bytes, format (binarypb or textproto), nonce and teeNonce.
-// Returns the verified machine state or an error if verification fails.
-func VerifyAttestation(attestationBytes []byte, format string, nonce []byte, teeNonce []byte) (*pb.MachineState, error) {
-	return VerifyAttestationWithPCRs(attestationBytes, format, nonce, teeNonce, nil)
+// VerifyOptions configures VerifyAttestationWithOptions.
+type VerifyOptions struct {
+	// Nonce is the nonce the TPM quotes must carry.
+	Nonce []byte
+	// TEENonce is the report data the TEE report must carry. If empty, Nonce is used.
+	TEENonce []byte
+	// TrustedAKs pins the attestation keys to accept, typically enrolled out of
+	// band. Never derive them from the evidence being verified.
+	TrustedAKs []crypto.PublicKey
+	// TrustedAKRoots are CA roots that must sign the AK certificate in the
+	// evidence, for example server.GceEKRoots. Exactly one of TrustedAKs and
+	// TrustedAKRoots must be set.
+	TrustedAKRoots []*x509.Certificate
+	// AKIntermediates are extra intermediates for the AK certificate chain.
+	AKIntermediates []*x509.Certificate
+	// AllowNoTEE accepts evidence without a verified SEV-SNP or TDX report.
+	AllowNoTEE bool
+	// ExpectedPCRs pins vTPM PCR values (SHA-256, 32 bytes) by index. They are
+	// checked against the SHA-256 quote, verified under the anchored AK; a pin
+	// outside that quote's signed selection, or evidence with no SHA-256
+	// quote, is refused. Nil or empty pins check nothing.
+	ExpectedPCRs map[int][]byte
 }
 
-// VerifyAttestationWithPCRs is VerifyAttestation that also pins vTPM PCR
-// values (SHA-256, 32 bytes) by index. The pins are checked against the
-// attestation's SHA-256 quote after its AK signature, nonce and PCR digest
-// verify; a pin outside that quote's signed selection, or an attestation with
-// no SHA-256 quote, is refused. Nil or empty pins check nothing.
-//
-// The quote is trusted under the AK the attestation carries, which neither
-// this path nor the TEE report binds to hardware, so the pins say what that
-// AK signed, not what the TEE measured.
-func VerifyAttestationWithPCRs(attestationBytes []byte, format string, nonce, teeNonce []byte, pinned map[int][]byte) (*pb.MachineState, error) {
+// VerifyAttestationWithOptions verifies a go-tpm-tools attestation, in binarypb
+// or textproto format, and returns the verified machine state. The attestation
+// key must match opts.TrustedAKs or chain to opts.TrustedAKRoots; the AkPub
+// carried in the evidence is never trusted on its own.
+func VerifyAttestationWithOptions(attestationBytes []byte, format string, opts VerifyOptions) (*pb.MachineState, error) {
 	attestation := &pb.Attestation{}
 
 	switch format {
@@ -60,29 +74,31 @@ func VerifyAttestationWithPCRs(attestationBytes []byte, format string, nonce, te
 		return nil, fmt.Errorf("format should be either binarypb or textproto")
 	}
 
-	pub, err := tpm2.DecodePublic(attestation.GetAkPub())
-	if err != nil {
-		return nil, err
-	}
-	cryptoPub, err := pub.Key()
-	if err != nil {
-		return nil, err
-	}
-
-	ms, err := server.VerifyAttestation(attestation, server.VerifyOpts{Nonce: nonce, TrustedAKs: []crypto.PublicKey{cryptoPub}})
+	ms, err := server.VerifyAttestation(attestation, server.VerifyOpts{
+		Nonce:             opts.Nonce,
+		TrustedAKs:        opts.TrustedAKs,
+		TrustedRootCerts:  opts.TrustedAKRoots,
+		IntermediateCerts: opts.AKIntermediates,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("verifying TPM attestation: %w", err)
 	}
-	if err := checkPCRPins(attestation, cryptoPub, nonce, pinned); err != nil {
-		return nil, fmt.Errorf("verifying TPM PCR pins: %w", err)
+	if len(opts.ExpectedPCRs) > 0 {
+		ak, err := anchoredAK(attestation, opts)
+		if err != nil {
+			return nil, fmt.Errorf("verifying TPM PCR pins: %w", err)
+		}
+		if err := checkPCRPins(attestation, ak, opts.Nonce, opts.ExpectedPCRs); err != nil {
+			return nil, fmt.Errorf("verifying TPM PCR pins: %w", err)
+		}
 	}
 
-	err = verifyGceTechnology(attestation, nonce, teeNonce)
+	err = verifyGceTechnology(attestation, opts.Nonce, opts.TEENonce, opts.AllowNoTEE)
 	if err != nil {
 		return nil, fmt.Errorf("verifying TEE attestation: %w", err)
 	}
 
-	teeMS, err := parseTEEAttestation(attestation, ms.GetPlatform().Technology)
+	teeMS, err := parseTEEAttestation(attestation, ms.GetPlatform().GetTechnology(), opts.AllowNoTEE)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse machineState from TEE attestation: %w", err)
 	}
@@ -91,18 +107,35 @@ func VerifyAttestationWithPCRs(attestationBytes []byte, format string, nonce, te
 	return ms, nil
 }
 
-// checkPCRPins re-verifies the attestation's SHA-256 quote and checks pinned
-// against the PCR values it signs. server.VerifyAttestation does not say which
-// quote it accepted, so the one the pins are read from is verified here.
-func checkPCRPins(attestation *pb.Attestation, akPub crypto.PublicKey, nonce []byte, pinned map[int][]byte) error {
-	if len(pinned) == 0 {
-		return nil
+// anchoredAK returns the key server.VerifyAttestation checked the quotes
+// under, once it has accepted the attestation. As upstream does, it picks the
+// key by trust mode, not by what the evidence carries: with roots, the AK
+// certificate's key (AkPub is ignored); with pinned AKs, AkPub (any AK
+// certificate is ignored).
+func anchoredAK(attestation *pb.Attestation, opts VerifyOptions) (crypto.PublicKey, error) {
+	if len(opts.TrustedAKRoots) > 0 {
+		cert, err := x509.ParseCertificate(attestation.GetAkCert())
+		if err != nil {
+			return nil, fmt.Errorf("parsing AK certificate: %w", err)
+		}
+		return cert.PublicKey, nil
 	}
+	pub, err := tpm2.DecodePublic(attestation.GetAkPub())
+	if err != nil {
+		return nil, fmt.Errorf("decoding AK public area: %w", err)
+	}
+	return pub.Key()
+}
+
+// checkPCRPins re-verifies the attestation's SHA-256 quote under ak and checks
+// pinned against the PCR values it signs. server.VerifyAttestation does not say
+// which quote it accepted, so the one the pins are read from is verified here.
+func checkPCRPins(attestation *pb.Attestation, ak crypto.PublicKey, nonce []byte, pinned map[int][]byte) error {
 	for _, q := range attestation.GetQuotes() {
 		if tpm2.Algorithm(q.GetPcrs().GetHash()) != tpm2.AlgSHA256 {
 			continue
 		}
-		if err := tpmquote.Verify(q, akPub, nonce); err != nil {
+		if err := tpmquote.Verify(q, ak, nonce); err != nil {
 			return fmt.Errorf("SHA-256 quote: %w", err)
 		}
 		// tpmquote.Verify requires the PCR map to hold exactly the signed
@@ -125,7 +158,7 @@ func checkPCRPins(attestation *pb.Attestation, akPub crypto.PublicKey, nonce []b
 // parseTEEAttestation parses a machineState from TeeAttestation.
 // For now it simply populates the machineState TeeAttestation field with the verified TDX/SNP data.
 // In long term, it should parse a full machineState from TeeAttestation.
-func parseTEEAttestation(attestation *pb.Attestation, tech pb.GCEConfidentialTechnology) (*pb.MachineState, error) {
+func parseTEEAttestation(attestation *pb.Attestation, tech pb.GCEConfidentialTechnology, allowNoTEE bool) (*pb.MachineState, error) {
 	switch tech {
 	case pb.GCEConfidentialTechnology_AMD_SEV_SNP:
 		tee, ok := attestation.TeeAttestation.(*pb.Attestation_SevSnpAttestation)
@@ -146,13 +179,19 @@ func parseTEEAttestation(attestation *pb.Attestation, tech pb.GCEConfidentialTec
 				TdxAttestation: proto.Clone(tee.TdxAttestation).(*tdx.QuoteV4),
 			}}, nil
 	default:
+		if !allowNoTEE {
+			return nil, fmt.Errorf("event log declares confidential technology %v, want AMD_SEV_SNP or INTEL_TDX", tech)
+		}
 		return &pb.MachineState{}, nil
 	}
 }
 
-func verifyGceTechnology(attestation *pb.Attestation, nonce []byte, teeNonce []byte) error {
+func verifyGceTechnology(attestation *pb.Attestation, nonce []byte, teeNonce []byte, allowNoTEE bool) error {
 	if attestation.GetTeeAttestation() == nil {
-		return nil
+		if allowNoTEE {
+			return nil
+		}
+		return errors.New("no TEE report in evidence")
 	}
 
 	switch attestation.GetTeeAttestation().(type) {
