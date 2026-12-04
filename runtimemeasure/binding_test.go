@@ -114,6 +114,17 @@ func TestExpectRejectsEmptyAnchor(t *testing.T) {
 	}
 }
 
+// A guest that extended a raw reference instead of its digest must not bind,
+// even when the register holds exactly that chain.
+func TestVerifyBindingRefusesNonCanonicalDigests(t *testing.T) {
+	raw := []string{"nginx:latest"}
+	reg := FromDigestsSeeded(Seed(anchor), raw)
+	err := VerifyBinding(tdxResult(teetypes.PlatformTDX, reg[:]), anchor, raw)
+	if err == nil || !strings.Contains(err.Error(), "not a canonical") {
+		t.Fatalf("VerifyBinding(%q) = %v, want a non-canonical refusal", raw, err)
+	}
+}
+
 func TestVerifyBinding(t *testing.T) {
 	digests := []string{"sha256:" + strings.Repeat("ab", 32)}
 	seeded := FromDigestsSeeded(Seed(anchor), digests)
