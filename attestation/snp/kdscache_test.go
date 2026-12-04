@@ -182,7 +182,7 @@ func (g *mapGetter) Get(url string) ([]byte, error) {
 // than leaving the cache silently inert.
 func TestCacheable_MatchesGoSevGuestURLShapes(t *testing.T) {
 	chip := bytes.Repeat([]byte{0x92}, 64)
-	tcb := kds.TCBVersion(0x1c00000000000012)
+	tcb := kds.DecomposeTCBVersionV0(0x1c00000000000012)
 	for _, tc := range []struct {
 		url  string
 		want bool
@@ -229,7 +229,7 @@ func TestVerifyReportContext_CachedVCEKStillVerified(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rawURL := kds.VCEKCertURL("Genoa", rp.GetChipId(), kds.TCBVersion(rp.GetReportedTcb()))
+	rawURL := kds.VCEKCertURL("Genoa", rp.GetChipId(), kds.DecomposeTCBVersionV0(rp.GetReportedTcb()))
 	dir := t.TempDir()
 	fake := &mapGetter{calls: map[string]int{}, body: map[string][]byte{rawURL: vcek}}
 	verify := func(getter trust.HTTPSGetter) error {

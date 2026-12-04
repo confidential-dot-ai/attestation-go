@@ -69,8 +69,9 @@ type SnpCertChain struct {
 
 // Options tunes hardware verification.
 type Options struct {
-	// CheckRevocations fetches AMD CRLs and checks the VCEK/ASK for revocation.
-	// Requires network (Getter). Off by default → offline verification.
+	// CheckRevocations fetches the AMD CRL through Getter and checks the ASK
+	// for revocation. Without a Getter, verification fails with
+	// go-sev-guest's verify.ErrNoGetter. Off by default → offline verification.
 	CheckRevocations bool
 	// Getter fetches collateral: the VCEK for a bare report (see fetchVCEK) and
 	// CRLs. Defaults to none → fully offline, VCEK must be supplied inline.
@@ -78,9 +79,8 @@ type Options struct {
 	Getter trust.HTTPSGetter
 	// Now is the time the ARK→ASK→VCEK (or VLEK) chain's validity is judged
 	// at. Zero → time.Now(). Pin it to verify a captured report against
-	// collateral prepared at that time. With CheckRevocations, go-sev-guest
-	// reuses a held CRL until Now passes its NextUpdate and does not judge a
-	// fetched CRL's validity at Now.
+	// collateral prepared at that time. With CheckRevocations, the CRL is
+	// fetched on every call and its validity window is not judged at Now.
 	Now time.Time
 }
 
@@ -200,26 +200,27 @@ func VerifyReportContext(ctx context.Context, reportBytes, vcekDER []byte, param
 
 	// Hardware verification: report signature + ARK→ASK→VCEK (or ARK→ASVK→VLEK)
 	// chain + VEK TCB OID cross-validation, against go-sev-guest's bundled AMD
-	// roots. The product (Milan/Genoa/Turin) selects which embedded roots to use;
+	// roots. The product (Milan/Genoa) selects which embedded roots to use;
 	// we resolve it from the report. Chain verification is always offline
 	// (DisableCertFetching): go-sev-guest's own KDS path derives the product line
 	// from CPUID alone and hangs on parts it cannot classify (Zen4c → "Unknown"
 	// URLs); the VCEK is already in hand (inline or fetchVCEK) and ASK/ARK come
 	// from bundled roots. The Getter is kept for CRL fetching only.
-	verifyOpts := sv.DefaultOptions()
-	if !opts.Now.IsZero() {
-		verifyOpts.Now = opts.Now
+	// Built field by field: sv.DefaultOptions installs a network getter.
+	verifyOpts := &sv.Options{
+		CheckRevocations:    opts.CheckRevocations,
+		DisableCertFetching: true,
+		Getter:              opts.Getter,
+		Now:                 opts.Now,
 	}
-	verifyOpts.CheckRevocations = opts.CheckRevocations
+	if verifyOpts.Now.IsZero() {
+		verifyOpts.Now = time.Now()
+	}
 	// v2 reports (az-snp) carry no CPUID: leave Product nil (no constraint) so
 	// go-sev-guest derives the line from the V[CL]EK cert and still anchors to
 	// its bundled AMD roots; a forced UNKNOWN product fails its cert check.
 	if fms := report.GetCpuid1EaxFms(); fms != 0 {
 		verifyOpts.Product = abi.SevProductFromCpuid1Eax(fms)
-	}
-	verifyOpts.DisableCertFetching = true
-	if opts.Getter != nil {
-		verifyOpts.Getter = opts.Getter
 	}
 	// go-sev-guest selects its bundled AMD roots by the product line it derives
 	// from the report's CPUID. For parts its table doesn't know — notably Zen4c
@@ -305,18 +306,13 @@ func validateOptions(params teetypes.VerifyParams) (*validate.Options, error) {
 		opts.Measurement = d
 	}
 	if t := params.MinTCB; t != nil {
-		// The FMC (Turin) TCB component cannot be enforced: go-sev-guest v0.15.0's
-		// kds.TCBParts has no FMC field, so a caller-supplied MinTCB.FMC floor
-		// cannot be mapped onto validate.MinimumTCB. attestation-rs does enforce
-		// it. Reject rather than silently ignore — a caller that believes it set a
-		// floor and got none is the fail-open outcome. (Moot in practice today:
-		// go-sev-guest cannot parse a Turin VCEK's FMC extension, so Turin reports
-		// fail earlier in the chain regardless. See PARITY.md.)
+		// Only Turin reports carry an FMC SPL, and Turin is not verifiable, so
+		// an FMC floor is never met. attestation-rs likewise fails a floor
+		// naming FMC against a report without one.
 		if t.FMC != nil {
-			return nil, fmt.Errorf("snp: MinTCB.FMC is not enforceable with go-sev-guest v0.15.0 " +
-				"(no FMC field in kds.TCBParts); unset it or pin the TCB via the other components")
+			return nil, fmt.Errorf("snp: MinTCB.FMC floors the Turin FMC SPL, which Milan and Genoa reports do not carry")
 		}
-		opts.MinimumTCB = kds.TCBParts{
+		opts.MinimumTCB = kds.TCBVersionV0{
 			BlSpl:    t.Bootloader,
 			TeeSpl:   t.Tee,
 			SnpSpl:   t.Snp,
@@ -363,7 +359,7 @@ func fetchVCEK(ctx context.Context, report *spb.Report, getter trust.HTTPSGetter
 	if len(bytes.Trim(report.GetChipId(), "\x00")) == 0 {
 		return nil, fmt.Errorf("snp: report has an all-zero CHIP_ID (MaskChipKey?); cannot derive its KDS VCEK URL (supply the VCEK inline)")
 	}
-	url := kds.VCEKCertURL(productLine, report.GetChipId(), kds.TCBVersion(report.GetReportedTcb()))
+	url := kds.VCEKCertURL(productLine, report.GetChipId(), kds.DecomposeTCBVersionV0(report.GetReportedTcb()))
 	der, err := trust.GetWith(ctx, getter, url)
 	if err != nil {
 		return nil, fmt.Errorf("%w: GET %s: %w", ErrCollateralUnavailable, url, err)
@@ -413,7 +409,7 @@ func vcekProductRoots(report *spb.Report, vcekDER []byte) (map[string][]*trust.A
 func extractClaims(report *spb.Report) teetypes.Claims {
 	policy, _ := abi.ParseSnpPolicy(report.GetPolicy())
 	plat, _ := abi.ParseSnpPlatformInfo(report.GetPlatformInfo())
-	tcb := kds.DecomposeTCBVersion(kds.TCBVersion(report.GetReportedTcb()))
+	tcb := kds.DecomposeTCBVersionV0(report.GetReportedTcb())
 
 	platformData := map[string]any{
 		"policy": map[string]any{
@@ -461,7 +457,7 @@ func extractClaims(report *spb.Report) teetypes.Claims {
 
 // snpTCB is a Milan or Genoa TCB_VERSION's components.
 func snpTCB(version uint64) teetypes.SnpTcb {
-	parts := kds.DecomposeTCBVersion(kds.TCBVersion(version))
+	parts := kds.DecomposeTCBVersionV0(version)
 	return teetypes.SnpTcb{
 		Bootloader: parts.BlSpl,
 		Tee:        parts.TeeSpl,

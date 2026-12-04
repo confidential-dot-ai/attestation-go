@@ -111,8 +111,8 @@ logic) and were intentionally **not** faked:
   1 MiB per-field cap that Go now mirrors).
 - **SNP evaluation time.** `snp.Options.Now`, like `tdx.Options.Now`, pins the
   time the VCEK chain is judged at; Rust's `Context::at` also judges CRL
-  validity at that time. With `CheckRevocations`, Go reuses a held CRL until
-  `Now` passes its NextUpdate and never judges a fetched CRL's validity window.
+  validity at that time. With `CheckRevocations`, Go fetches the CRL on every
+  call and never judges its validity window.
 - **`ExpectedRTMRs` ergonomics.** Go accepts a slice shorter than 4 and treats
   the tail as unspecified, so passing 2 entries intending RTMR[2],RTMR[3]
   silently pins RTMR[0],RTMR[1]. Rust's flattened per-RTMR fields avoid the
@@ -136,10 +136,10 @@ materially weaker than both `snp.go`/`tdx.go` and the Rust reference:
   accepted (the envelope path pins VMPL 0). Rust hard-rejects `vmpl != 0` on
   every path.
 - `verify_tdx.go:17` passes empty validation options — **no debug gating**.
-- Both run with zero-value verification options: KDS cert fetching on, no
-  revocation checks.
+- Both run with zero-value verification options and no revocation checks.
+  The SNP side has no `Getter`, so a missing VCEK is an error, not a KDS fetch.
 
 **This path is reachable**: `attestation.VerifyAttestation` is exported and
 re-exported as a C FFI symbol in `cmd/ffi/main.go`. It should either be hardened
-(pin VMPL 0, gate debug, disable cert fetching) or removed if no consumer
+(pin VMPL 0, gate debug) or removed if no consumer
 remains.
