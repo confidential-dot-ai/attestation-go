@@ -47,6 +47,8 @@ toward the reference.
 | **CCEL eventlog → RTMR replay** (was "not yet ported") | tdx | `tdx/ccel.go` parses the TCG2 event log and replays it into RTMR[0-3]. `VerifyEvidence` enforces RTMR[0-2] and reports RTMR[3]. |
 | **`MinTCB.FMC` was silently dropped** | snp, az-snp | A caller-supplied FMC floor is now an explicit error instead of being ignored, so nobody believes they pinned a floor they did not get. |
 | **No per-field size caps on direct calls** | tdx, az-snp, az-tdx | `teetypes.CheckFieldSize` (1 MiB, mirroring Rust's `MAX_EVIDENCE_FIELD_SIZE`) bounds `hcl_report`, `vcek`/`td_quote`/`quote`, `cc_eventlog`, and the vTPM quote fields. |
+| No library-level PCR pins (only `remote.EnforcePCRs`) | az-snp, az-tdx, legacy GCE | `VerifyParams.ExpectedPCRs` pins vTPM PCRs; a pin outside the signed selection is an error, and so is a pin on a platform without a vTPM quote (refused by `teeverify` and `tdx`; a direct `snp.VerifyEvidence` call still ignores it). `tpmcommon.CheckPCRPins` is the shared rule, also behind `remote.EnforcePCRs` and `attestation.VerifyAttestationWithPCRs`. Rust reports a mismatch as `pcrs_match: false`; Go errors and sets `PCRsMatch` true. |
+| TPMS_ATTEST type and PCR bank were not checked | az-snp, az-tdx | The quote must be `TPM_ST_ATTEST_QUOTE` (0x8018) over exactly one SHA-256 selection, like Rust's `is_sha256_quote`. Go also checks the `\xFFTCG` magic there. |
 
 ### CCEL replay semantics
 
@@ -138,6 +140,10 @@ materially weaker than both `snp.go`/`tdx.go` and the Rust reference:
 - `verify_tdx.go:17` passes empty validation options — **no debug gating**.
 - Both run with zero-value verification options: KDS cert fetching on, no
   revocation checks.
+- The vTPM quote is trusted under the AK the attestation carries, and
+  nothing binds that AK to the TEE report. PCR pins through
+  `VerifyAttestationWithPCRs` therefore say what that AK signed, not what the
+  hardware measured.
 
 **This path is reachable**: `attestation.VerifyAttestation` is exported and
 re-exported as a C FFI symbol in `cmd/ffi/main.go`. It should either be hardened

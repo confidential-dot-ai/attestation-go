@@ -85,6 +85,12 @@ type VerifyParams struct {
 	// non-nil must equal RTMR[i]; nil entries are not checked. Each non-nil
 	// entry must be 48 bytes. TDX-only; ignored for SNP.
 	ExpectedRTMRs [][]byte
+	// ExpectedPCRs, if set, pins vTPM PCR values (SHA-256, 32 bytes) by index
+	// 0..PCRCount-1. A pin on a PCR outside the quote's signed selection is
+	// refused, and so is any pin teeverify or tdx receives for a platform
+	// without a vTPM quote (see PlatformType.HasVTPMQuote); a direct snp call
+	// ignores it. A mismatch is returned as an error, not a false result.
+	ExpectedPCRs map[int][]byte
 }
 
 // VerificationResult is the outcome of verification. The caller decides
@@ -102,6 +108,9 @@ type VerificationResult struct {
 	ReportDataMatch *bool `json:"report_data_match,omitempty"`
 	// InitDataMatch is nil when no ExpectedInitDataHash was supplied.
 	InitDataMatch *bool `json:"init_data_match,omitempty"`
+	// PCRsMatch is nil when no ExpectedPCRs were supplied, else true (a
+	// mismatch is returned as an error, not false).
+	PCRsMatch *bool `json:"pcrs_match,omitempty"`
 	// LaunchDigestMatch is nil when no ExpectedLaunchDigest was supplied, else
 	// true (a mismatch is returned as an error, not false).
 	LaunchDigestMatch *bool `json:"launch_digest_match,omitempty"`
@@ -246,6 +255,8 @@ const PCRCount = 24
 // PlatformType.HasVTPMQuote) and for a missing or malformed register, so a
 // caller pinning a register fails closed rather than treating an unreported
 // value as a pass.
+// Prefer VerifyParams.ExpectedPCRs, which the verifier checks against the
+// signed quote; use this accessor to read verified claims afterwards.
 //
 // Which indices carry guest-OS identity depends on the image's measured-boot
 // layout; this package does not assign meaning to an index. PCR[8] is the one

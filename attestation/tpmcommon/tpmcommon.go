@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"strings"
@@ -46,9 +47,12 @@ const (
 // --- TPM constants ---
 
 const (
-	tpmAlgRSA      = 0x0001
-	tpmAlgNull     = 0x0010
-	tpmAttestMagic = 0xFF544347 // "\xFFTCG"
+	tpmAlgRSA        = 0x0001
+	tpmAlgSHA256     = 0x000B
+	tpmAlgNull       = 0x0010
+	tpmAttestMagic   = 0xFF544347 // "\xFFTCG"
+	tpmSTAttestQuote = 0x8018
+	pcrDigestSize    = sha256.Size
 )
 
 var rsaDefaultExponent = []byte{0x01, 0x00, 0x01}
@@ -431,9 +435,19 @@ func SignedPCRSelection(message []byte) ([]int, error) {
 	return selected, nil
 }
 
+// parseQuoteInfo reads the signed PCR selection and pcrDigest out of a
+// TPMS_ATTEST. It accepts only a TPM2_Quote over exactly one SHA-256 selection,
+// the one shape whose digest VerifyTPMPCRs can recompute from SHA-256 PCRs;
+// anything else the AK signed would be read with the wrong layout or bank.
 func parseQuoteInfo(message []byte) ([]int, []byte, error) {
 	if len(message) < 10 {
 		return nil, nil, fmt.Errorf("TPMS_ATTEST too short")
+	}
+	if magic := binary.BigEndian.Uint32(message[0:4]); magic != tpmAttestMagic {
+		return nil, nil, fmt.Errorf("invalid TPM attest magic 0x%08X", magic)
+	}
+	if typ := binary.BigEndian.Uint16(message[4:6]); typ != tpmSTAttestQuote {
+		return nil, nil, fmt.Errorf("TPMS_ATTEST type 0x%04X is not TPM_ST_ATTEST_QUOTE (0x%04X)", typ, tpmSTAttestQuote)
 	}
 	off := 6
 	signerSize, err := readBEU16(message, off, "qualifiedSigner size")
@@ -452,31 +466,36 @@ func parseQuoteInfo(message []byte) ([]int, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if count != 1 {
+		return nil, nil, fmt.Errorf("TPM quote has %d PCR selections, want exactly one SHA-256 selection", count)
+	}
 	off += 4
+	alg, err := readBEU16(message, off, "PCR hash alg")
+	if err != nil {
+		return nil, nil, err
+	}
+	if alg != tpmAlgSHA256 {
+		return nil, nil, fmt.Errorf("TPM quote PCR bank is hash alg 0x%04X, want SHA-256 (0x%04X)", alg, tpmAlgSHA256)
+	}
+	off += 2
+	if off >= len(message) {
+		return nil, nil, fmt.Errorf("truncated at PCR selection size")
+	}
+	selectSize := int(message[off])
+	off++
+	if off+selectSize > len(message) {
+		return nil, nil, fmt.Errorf("truncated at PCR selection bitmap")
+	}
 	var selected []int
-	for i := uint32(0); i < count; i++ {
-		if _, err := readBEU16(message, off, "PCR hash alg"); err != nil {
-			return nil, nil, err
-		}
-		off += 2
-		if off >= len(message) {
-			return nil, nil, fmt.Errorf("truncated at PCR selection size")
-		}
-		selectSize := int(message[off])
-		off++
-		if off+selectSize > len(message) {
-			return nil, nil, fmt.Errorf("truncated at PCR selection bitmap")
-		}
-		for byteIdx := 0; byteIdx < selectSize; byteIdx++ {
-			b := message[off+byteIdx]
-			for bit := 0; bit < 8; bit++ {
-				if b&(1<<uint(bit)) != 0 {
-					selected = append(selected, byteIdx*8+bit)
-				}
+	for byteIdx := 0; byteIdx < selectSize; byteIdx++ {
+		b := message[off+byteIdx]
+		for bit := 0; bit < 8; bit++ {
+			if b&(1<<uint(bit)) != 0 {
+				selected = append(selected, byteIdx*8+bit)
 			}
 		}
-		off += selectSize
 	}
+	off += selectSize
 	digestSize, err := readBEU16(message, off, "PCR digest size")
 	if err != nil {
 		return nil, nil, err
@@ -486,6 +505,61 @@ func parseQuoteInfo(message []byte) ([]int, []byte, error) {
 		return nil, nil, fmt.Errorf("truncated at PCR digest data")
 	}
 	return selected, message[off : off+int(digestSize)], nil
+}
+
+// CheckPCRs enforces pinned PCR values against a vTPM quote, returning nil when
+// nothing is pinned and a non-nil *bool true otherwise; any mismatch is an
+// error. Only PCRs in the quote's signed selection are authenticated, so a pin
+// outside it is refused (see CheckPCRPins). Callers must have verified the
+// quote signature and run VerifyTPMPCRs first.
+func CheckPCRs(message []byte, pcrs [][]byte, pinned map[int][]byte) (*bool, error) {
+	if len(pinned) == 0 {
+		return nil, nil
+	}
+	selected, _, err := parseQuoteInfo(message)
+	if err != nil {
+		return nil, fmt.Errorf("PCR pins: %w", err)
+	}
+	err = CheckPCRPins(selected, func(i int) ([]byte, error) {
+		if i >= len(pcrs) {
+			return nil, fmt.Errorf("PCR[%d] is selected but only %d PCRs present", i, len(pcrs))
+		}
+		return pcrs[i], nil
+	}, pinned)
+	if err != nil {
+		return nil, err
+	}
+	return teetypes.Ptr(true), nil
+}
+
+// CheckPCRPins is the PCR pin rule every vTPM path shares: each pin names an
+// index in 0..teetypes.PCRCount-1 and a 32-byte SHA-256 value, lies inside the
+// signed selection, and equals the value signed returns for it. signed is
+// called only for indices in selected. Pins are checked in ascending index
+// order so the error an operator sees is stable across runs.
+func CheckPCRPins(selected []int, signed func(int) ([]byte, error), pinned map[int][]byte) error {
+	indices := slices.Sorted(maps.Keys(pinned))
+	for _, idx := range indices {
+		if idx < 0 || idx >= teetypes.PCRCount {
+			return fmt.Errorf("PCR pin index %d out of range 0..%d", idx, teetypes.PCRCount-1)
+		}
+		if n := len(pinned[idx]); n != pcrDigestSize {
+			return fmt.Errorf("PCR[%d] pin is %d bytes, want %d", idx, n, pcrDigestSize)
+		}
+	}
+	for _, idx := range indices {
+		if !slices.Contains(selected, idx) {
+			return fmt.Errorf("PCR[%d] is pinned but not in the quote's signed PCR selection %v", idx, selected)
+		}
+		got, err := signed(idx)
+		if err != nil {
+			return err
+		}
+		if subtle.ConstantTimeCompare(got, pinned[idx]) != 1 {
+			return fmt.Errorf("PCR[%d] does not match its pin", idx)
+		}
+	}
+	return nil
 }
 
 // ApplyTPMClaims overlays the vTPM data onto bare-platform claims: signed_data
