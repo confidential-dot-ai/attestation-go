@@ -32,6 +32,14 @@ func pcrKey(i int) string {
 // azEvidence builds Azure-shaped evidence whose tpm_quote selects exactly the
 // given PCRs. The digest is not checked here; the service does that.
 func azEvidence(platform teetypes.PlatformType, selected ...int) teetypes.AttestationEvidence {
+	body, _ := json.Marshal(map[string]any{"tpm_quote": map[string]any{
+		"message": quoteMessage(selected...), "signature": "", "pcrs": []string{},
+	}})
+	return teetypes.AttestationEvidence{Platform: platform, Evidence: body}
+}
+
+// quoteMessage returns a hex TPMS_ATTEST quote selecting exactly the given PCRs.
+func quoteMessage(selected ...int) string {
 	var bitmap [3]byte
 	for _, i := range selected {
 		bitmap[i/8] |= 1 << (i % 8)
@@ -48,10 +56,7 @@ func azEvidence(platform teetypes.PlatformType, selected ...int) teetypes.Attest
 	msg = append(msg, bitmap[:]...)
 	msg = append(msg, 0x00, 0x20)
 	msg = append(msg, make([]byte, 32)...) // pcrDigest
-	body, _ := json.Marshal(map[string]any{"tpm_quote": map[string]any{
-		"message": hex.EncodeToString(msg), "signature": "", "pcrs": []string{},
-	}})
-	return teetypes.AttestationEvidence{Platform: platform, Evidence: body}
+	return hex.EncodeToString(msg)
 }
 
 func TestEnforcePCRs(t *testing.T) {
