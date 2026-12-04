@@ -40,8 +40,9 @@ Packages: `teeverify` (dispatcher) · `snp`, `tdx` (bare-metal) · `azsnp`, `azt
 
 On `az-snp` and `az-tdx`, `VerifyParams.ExpectedPCRs` pins vTPM PCRs (SHA-256,
 by index) and sets `res.PCRsMatch`. Only a `TPM2_Quote` over one SHA-256 bank
-is accepted, a pin outside the quote's signed selection is refused, and so is
-any PCR pin on a platform without a vTPM quote.
+is accepted, and a pin outside the quote's signed selection is refused.
+`teeverify` also refuses PCR pins for a platform without a vTPM quote; the
+`snp` package ignores them, so call it through `teeverify`.
 
 Bare SNP reports can fetch their missing VCEK with a caller-supplied getter.
 To reuse certificates across processes, opt into the disk cache with a directory
@@ -509,7 +510,9 @@ fmt.Println("✅ Attestation successfully verified!")
 
 To pin vTPM PCRs (SHA-256) on this path, call
 `attestation.VerifyAttestationWithPCRs` with a `map[int][]byte` of pins. They
-are checked against the attestation's SHA-256 quote.
+are checked against the attestation's SHA-256 quote. That quote is signed by
+the AK the attestation itself carries, and nothing binds that AK to the TEE
+report, so these pins do not carry the hardware guarantee the `az-*` pins do.
 
 ### Example Usage
 

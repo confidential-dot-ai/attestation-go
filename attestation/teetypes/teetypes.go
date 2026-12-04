@@ -86,9 +86,10 @@ type VerifyParams struct {
 	// entry must be 48 bytes. TDX-only; ignored for SNP.
 	ExpectedRTMRs [][]byte
 	// ExpectedPCRs, if set, pins vTPM PCR values (SHA-256, 32 bytes) by index
-	// 0..PCRCount-1. A pin on a PCR outside the quote's signed selection, or on
-	// a platform without a vTPM quote (see PlatformType.HasVTPMQuote), is
-	// refused. A mismatch is returned as an error, not a false result.
+	// 0..PCRCount-1. A pin on a PCR outside the quote's signed selection is
+	// refused, and so is any pin teeverify or tdx receives for a platform
+	// without a vTPM quote (see PlatformType.HasVTPMQuote); a direct snp call
+	// ignores it. A mismatch is returned as an error, not a false result.
 	ExpectedPCRs map[int][]byte
 }
 

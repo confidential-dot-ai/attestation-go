@@ -37,6 +37,10 @@ func VerifyAttestation(attestationBytes []byte, format string, nonce []byte, tee
 // attestation's SHA-256 quote after its AK signature, nonce and PCR digest
 // verify; a pin outside that quote's signed selection, or an attestation with
 // no SHA-256 quote, is refused. Nil or empty pins check nothing.
+//
+// The quote is trusted under the AK the attestation carries, which neither
+// this path nor the TEE report binds to hardware, so the pins say what that
+// AK signed, not what the TEE measured.
 func VerifyAttestationWithPCRs(attestationBytes []byte, format string, nonce, teeNonce []byte, pinned map[int][]byte) (*pb.MachineState, error) {
 	attestation := &pb.Attestation{}
 

@@ -140,6 +140,10 @@ materially weaker than both `snp.go`/`tdx.go` and the Rust reference:
 - `verify_tdx.go:17` passes empty validation options — **no debug gating**.
 - Both run with zero-value verification options: KDS cert fetching on, no
   revocation checks.
+- The vTPM quote is trusted under the AK the attestation carries, and
+  nothing binds that AK to the TEE report. PCR pins through
+  `VerifyAttestationWithPCRs` therefore say what that AK signed, not what the
+  hardware measured.
 
 **This path is reachable**: `attestation.VerifyAttestation` is exported and
 re-exported as a C FFI symbol in `cmd/ffi/main.go`. It should either be hardened
