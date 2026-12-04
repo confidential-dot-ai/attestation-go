@@ -478,6 +478,65 @@ func TestVerifyEvidence_KMREventLogAboveTheFieldLimit(t *testing.T) {
 	}
 }
 
+func TestReplayEventLogRejects(t *testing.T) {
+	full := kmrEvidence(kmrReport, kmrEventLog)
+	with := func(report, log string) SnpEvidence {
+		ev := full
+		if report != "" {
+			ev.AttestationReport = report
+		}
+		ev.EventLog = log
+		return ev
+	}
+	b64 := base64.StdEncoding.EncodeToString
+	shortLog := kmrEventLog[:len(kmrEventLog)-kmrEntrySize]
+	badIndex := append(bytes.Clone(kmrEventLog), kmrEntry(16, 1)...)
+	for _, tc := range []struct {
+		name    string
+		ev      SnpEvidence
+		wantErr string
+	}{
+		{"report above the field limit", with(strings.Repeat("A", teetypes.MaxEvidenceFieldSize+4), full.EventLog), `"attestation_report" too large`},
+		{"report not base64", with("!!!!", full.EventLog), "decoding attestation_report"},
+		{"report too short", with(b64(kmrReport[:100]), full.EventLog), "parsing report"},
+		{"log above the field limit", with("", strings.Repeat("A", teetypes.MaxEvidenceFieldSize+4)), `"event_log" too large`},
+		{"log not strict base64", with("", "AA"), "decoding event_log"},
+		{"log not whole entries", with("", b64(kmrEventLog[:len(kmrEventLog)-1])), "not whole entries"},
+		{"log names register 16", with("", b64(badIndex)), "names register 16"},
+		{"log shorter than the count", with("", b64(shortLog)), "fewer than the 4096"},
+		{"no log", with("", ""), "fewer than the 4096"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ReplayEventLog(tc.ev)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("ReplayEventLog() = %v, %v, want an error containing %q", got, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// The registers a log claims are what the verifier accepts as a pin, and an
+// entry past the report's count changes nothing.
+func TestReplayEventLogClaimsTheCommittedPrefix(t *testing.T) {
+	want := kmrRegistersFromLog(t)
+	longer := append(bytes.Clone(kmrEventLog), kmrEntry(3, 9)...)
+	for _, log := range [][]byte{kmrEventLog, longer} {
+		ev := kmrEvidence(kmrReport, log)
+		got, err := ReplayEventLog(ev)
+		if err != nil {
+			t.Fatalf("ReplayEventLog: %v", err)
+		}
+		if !equalRegisters(got, &teetypes.MeasurementRegisters{EventCount: 4096, Registers: want}) {
+			t.Fatalf("ReplayEventLog() = %v, want the 4096-event replay", got)
+		}
+		params := kmrParams(t)
+		params.ExpectedMeasurementRegisters = got.Registers
+		if _, err := VerifyEvidence(ev, params, Options{Now: kmrAt}); err != nil {
+			t.Fatalf("VerifyEvidence(claimed registers) = %v", err)
+		}
+	}
+}
+
 // failingGetter fails the test if anything is fetched.
 type failingGetter struct{ t *testing.T }
 

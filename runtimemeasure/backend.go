@@ -15,7 +15,8 @@ type Capability struct {
 	// fixed at launch (HOSTDATA).
 	Registers int
 	// EvidenceLog is true when the evidence carries a log of every extend,
-	// which the verifier replays before [Backend.Binding] can read a result.
+	// which the verifier replays before [Backend.Binding] can read a result
+	// (snp.ReplayEventLog for kernel measurement registers).
 	EvidenceLog bool
 }
 
@@ -147,7 +148,8 @@ func (SNPHostData) fromDigest(digest []byte, extends []string) ([]byte, error) {
 // Binding reads registers the SEV-SNP verifier replayed from the evidence's
 // event log, so the result must come from verifying with
 // [teetypes.VerifyParams.ExpectedMeasurementRegisters]; the trust caveats
-// documented there apply.
+// documented there apply. To pin the registers the log claims and decide
+// here instead, take them from snp.ReplayEventLog.
 type SNPKMR struct {
 	// Index is the register, 0 to 15.
 	Index int

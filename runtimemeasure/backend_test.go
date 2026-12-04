@@ -236,10 +236,19 @@ func TestSNPKMRReadsAVerifiedReport(t *testing.T) {
 		CertChain:         &snp.SnpCertChain{Vcek: base64.StdEncoding.EncodeToString(read("kmr-vcek.der"))},
 		EventLog:          base64.StdEncoding.EncodeToString(log),
 	}
+	claimed, err := snp.ReplayEventLog(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range registers {
+		if !bytes.Equal(claimed.Registers[i], registers[i]) {
+			t.Fatalf("snp.ReplayEventLog() register %d = %x, want %x", i, claimed.Registers[i], registers[i])
+		}
+	}
 	params := teetypes.VerifyParams{
 		ExpectedReportData:           read("kmr-full-caller-data.bin"),
 		ExpectedLaunchDigest:         rp.GetMeasurement(),
-		ExpectedMeasurementRegisters: registers,
+		ExpectedMeasurementRegisters: claimed.Registers,
 	}
 	res, err := snp.VerifyEvidence(ev, params, snp.Options{Now: time.Unix(1_792_454_400, 0)})
 	if err != nil {

@@ -23,6 +23,8 @@ import (
 	"io/fs"
 	"os"
 
+	"github.com/google/go-sev-guest/abi"
+
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 )
 
@@ -90,15 +92,58 @@ func checkKMRParams(params teetypes.VerifyParams, platform teetypes.PlatformType
 	return nil
 }
 
-// checkMeasurementRegisters requires reportData to commit to the base64
-// eventLog and callerData, and the replayed registers to equal expected.
-func checkMeasurementRegisters(reportData []byte, eventLog string, callerData []byte, expected [][]byte) (*teetypes.MeasurementRegisters, error) {
+// ReplayEventLog returns the registers ev claims: its event log replayed up
+// to the event count its report's REPORT_DATA names. Nothing here is
+// verified. It exists for a caller that checks a register through
+// runtimemeasure (a journal that may run ahead of the report) rather than by
+// value: pass these as VerifyParams.ExpectedMeasurementRegisters, so the
+// verifier checks the signed report commits to them, then decide with
+// runtimemeasure.VerifyBindingWith or MatchBindingPrefixWith. Pinned alone,
+// they accept whatever the guest measured.
+func ReplayEventLog(ev SnpEvidence) (*teetypes.MeasurementRegisters, error) {
+	if err := teetypes.CheckFieldSize("attestation_report", len(ev.AttestationReport)); err != nil {
+		return nil, fmt.Errorf("snp: %w", err)
+	}
+	reportBytes, err := base64.StdEncoding.DecodeString(ev.AttestationReport)
+	if err != nil {
+		return nil, fmt.Errorf("snp: decoding attestation_report: %w", err)
+	}
+	report, err := abi.ReportToProto(reportBytes)
+	if err != nil {
+		return nil, fmt.Errorf("snp: parsing report: %w", err)
+	}
+	log, err := decodeEventLog(ev.EventLog)
+	if err != nil {
+		return nil, err
+	}
+	eventCount := binary.LittleEndian.Uint32(report.GetReportData()[:4])
+	registers, ok, err := replayKMR(log, eventCount)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("snp: event log holds %d entries, fewer than the %d the report names", len(log)/kmrEntrySize, eventCount)
+	}
+	return registers.claims(eventCount), nil
+}
+
+func decodeEventLog(eventLog string) ([]byte, error) {
 	if err := teetypes.CheckFieldSize("event_log", len(eventLog)); err != nil {
 		return nil, fmt.Errorf("snp: %w", err)
 	}
 	log, err := base64.StdEncoding.Strict().DecodeString(eventLog)
 	if err != nil {
 		return nil, fmt.Errorf("snp: decoding event_log: %w", err)
+	}
+	return log, nil
+}
+
+// checkMeasurementRegisters requires reportData to commit to the base64
+// eventLog and callerData, and the replayed registers to equal expected.
+func checkMeasurementRegisters(reportData []byte, eventLog string, callerData []byte, expected [][]byte) (*teetypes.MeasurementRegisters, error) {
+	log, err := decodeEventLog(eventLog)
+	if err != nil {
+		return nil, err
 	}
 	registers, err := verifyKMR([64]byte(reportData), log, [64]byte(callerData))
 	if err != nil {
@@ -176,9 +221,13 @@ func verifyKMR(reportData [64]byte, log []byte, callerData [64]byte) (*teetypes.
 	if subtle.ConstantTimeCompare(reportData[:], expected[:]) != 1 {
 		return nil, nil
 	}
-	out := &teetypes.MeasurementRegisters{EventCount: eventCount, Registers: make([][]byte, len(registers))}
-	for i := range registers {
-		out.Registers[i] = registers[i][:]
+	return registers.claims(eventCount), nil
+}
+
+func (r *kmrRegisters) claims(eventCount uint32) *teetypes.MeasurementRegisters {
+	out := &teetypes.MeasurementRegisters{EventCount: eventCount, Registers: make([][]byte, len(r))}
+	for i := range r {
+		out.Registers[i] = r[i][:]
 	}
-	return out, nil
+	return out
 }

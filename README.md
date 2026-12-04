@@ -115,8 +115,7 @@ err := runtimemeasure.VerifyBinding(res, anchor, workloadDigests)
 tag says so. Select it explicitly. The register follows the TDX convention:
 a `Seed` from the anchor, then one `Event` per workload. The verifier requires
 every register to equal its `ExpectedMeasurementRegisters` entry, so `Expect`
-computes the pin and `VerifyBindingWith` reads it back from the result. The
-evidence's log fixes the committed prefix, so no journal is replayed. This
+computes the pin and `VerifyBindingWith` reads it back from the result. This
 library has no in-guest extend for these registers; the kernel does that.
 
 ```go
@@ -124,6 +123,20 @@ kmr := runtimemeasure.SNPKMR{Index: 0}
 pin, err := kmr.Expect(anchor, workloadDigests) // ExpectedMeasurementRegisters[0]
 // ... verify with that pin, then:
 err = runtimemeasure.VerifyBindingWith(kmr, res, anchor, workloadDigests)
+```
+
+When the expected digests are unknown, for example because the guest's
+journal may run ahead of the report, pin the registers the evidence claims
+instead. `snp.ReplayEventLog` replays the log up to the count the report
+commits to. The verifier then proves the report commits to those values, and
+`MatchBindingPrefixWith` decides whether they are bound to the anchor. Pinned
+alone, the claimed registers accept anything.
+
+```go
+claimed, err := snp.ReplayEventLog(ev)
+params.ExpectedMeasurementRegisters = claimed.Registers
+res, err := snp.VerifyEvidence(ev, params, opts)
+k, err := runtimemeasure.MatchBindingPrefixWith(kmr, res, anchor, journal)
 ```
 
 An in-guest measurer drives the register directly. `Open` returns
