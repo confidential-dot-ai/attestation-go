@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
@@ -334,18 +333,8 @@ func EnforcePCRs(evidence teetypes.AttestationEvidence, claims teetypes.Claims, 
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrPCRNotAllowed, err)
 	}
-	// Sorted so the error an operator sees is stable across runs.
-	for _, idx := range slices.Sorted(maps.Keys(pinned)) {
-		if !slices.Contains(signed, idx) {
-			return fmt.Errorf("%w: PCR[%d] is not in the quote's signed selection %v", ErrPCRNotAllowed, idx, signed)
-		}
-		got, err := claims.PCR(idx)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrPCRNotAllowed, err)
-		}
-		if !bytes.Equal(got, pinned[idx]) {
-			return fmt.Errorf("%w: PCR[%d] does not match", ErrPCRNotAllowed, idx)
-		}
+	if err := tpmcommon.CheckPCRPins(signed, claims.PCR, pinned); err != nil {
+		return fmt.Errorf("%w: %w", ErrPCRNotAllowed, err)
 	}
 	return nil
 }

@@ -153,6 +153,9 @@ func TestValidateOptions_LaunchDigestAndRTMRs(t *testing.T) {
 	if _, err := validateOptions(teetypes.VerifyParams{ExpectedRTMRs: make([][]byte, 5)}); err == nil {
 		t.Error(">4 rtmrs should error")
 	}
+	if _, err := validateOptions(teetypes.VerifyParams{ExpectedPCRs: map[int][]byte{4: make([]byte, 32)}}); err == nil {
+		t.Error("PCR pins on a TD quote should error")
+	}
 }
 
 // TestVerifyEvidence_BatchFixtures verifies real, non-debug TDX v4 evidence

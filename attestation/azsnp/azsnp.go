@@ -130,15 +130,16 @@ func VerifyEvidence(inner []byte, params teetypes.VerifyParams, opts snp.Options
 	}
 
 	// Hardware layer: SNP report signature + chain + policy. Forward every param
-	// to the HW layer EXCEPT the two that bind at the vTPM layer rather than the
-	// SNP report: the nonce (ExpectedReportData, checked against the TPM quote's
-	// extraData above) and init-data (ExpectedInitDataHash, checked against
-	// PCR[8]). Deriving from params and nulling only those two is fail-safe — a
-	// future HW-property field flows through by default instead of being silently
-	// dropped from the Azure path.
+	// to the HW layer EXCEPT the three that bind at the vTPM layer rather than
+	// the SNP report: the nonce (ExpectedReportData, checked against the TPM
+	// quote's extraData above), init-data (ExpectedInitDataHash, checked against
+	// PCR[8]) and the PCR pins. Deriving from params and nulling only those is
+	// fail-safe — a future HW-property field flows through by default instead of
+	// being silently dropped from the Azure path.
 	hwParams := params
 	hwParams.ExpectedReportData = nil
 	hwParams.ExpectedInitDataHash = nil
+	hwParams.ExpectedPCRs = nil
 	hw, err := snp.VerifyReport(d.hcl.TEEReport, d.vcek, hwParams, teetypes.PlatformAzSNP, snp.MinReportVersionAzure, opts)
 	if err != nil {
 		return nil, err
@@ -152,9 +153,14 @@ func VerifyEvidence(inner []byte, params teetypes.VerifyParams, opts snp.Options
 	if err != nil {
 		return nil, err
 	}
+	pcrsMatch, err := tpmcommon.CheckPCRs(d.quote.Message, d.quote.PCRs, params.ExpectedPCRs)
+	if err != nil {
+		return nil, err
+	}
 
 	tpmcommon.ApplyTPMClaims(&hw.Claims, d.quote.PCRs, d.quote.Message)
 	hw.ReportDataMatch = reportDataMatch
 	hw.InitDataMatch = initDataMatch
+	hw.PCRsMatch = pcrsMatch
 	return hw, nil
 }

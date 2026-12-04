@@ -5,6 +5,7 @@ import (
 	"crypto/sha512"
 	_ "embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -303,5 +304,39 @@ func TestVerifyWithOptions_MeasurementRegisters(t *testing.T) {
 		if err := verify(); err == nil || !strings.Contains(err.Error(), "bare-metal") {
 			t.Errorf("%s.VerifyEvidence() = %v, want a bare-metal-only refusal", name, err)
 		}
+	}
+}
+
+// TestVerify_PCRPinsNeedVTPMQuote refuses a PCR pin on a platform whose
+// evidence carries no vTPM quote: the check cannot run, so it must not pass.
+func TestVerify_PCRPinsNeedVTPMQuote(t *testing.T) {
+	pins := map[int][]byte{4: make([]byte, 32)}
+	inner, _ := json.Marshal(map[string]string{"quote": base64.StdEncoding.EncodeToString(tdxQuote)})
+	for _, platform := range []teetypes.PlatformType{
+		teetypes.PlatformSNP, teetypes.PlatformGcpSNP, teetypes.PlatformTDX, teetypes.PlatformGcpTDX, "TDX",
+	} {
+		env, _ := json.Marshal(teetypes.AttestationEvidence{Platform: platform, Evidence: inner})
+		if _, err := Verify(env, teetypes.VerifyParams{AllowDebug: true, ExpectedPCRs: pins}); err == nil || !strings.Contains(err.Error(), "PCR pin") {
+			t.Errorf("Verify(%q with PCR pins) = %v, want PCR pin refusal", platform, err)
+		}
+	}
+
+	var az struct {
+		Evidence struct {
+			TPMQuote struct {
+				PCRs []string `json:"pcrs"`
+			} `json:"tpm_quote"`
+		} `json:"evidence"`
+	}
+	if err := json.Unmarshal(azTdxEnvelope, &az); err != nil {
+		t.Fatal(err)
+	}
+	pcr4, err := hex.DecodeString(az.Evidence.TPMQuote.PCRs[4])
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Verify(azTdxEnvelope, teetypes.VerifyParams{ExpectedPCRs: map[int][]byte{4: pcr4}})
+	if err != nil || res.PCRsMatch == nil || !*res.PCRsMatch {
+		t.Fatalf("Verify(az-tdx, own PCR[4]) = %v, %v, want PCRsMatch true", res, err)
 	}
 }
