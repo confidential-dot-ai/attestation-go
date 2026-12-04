@@ -57,6 +57,10 @@ const (
 type SnpEvidence struct {
 	AttestationReport string        `json:"attestation_report"` // base64 (std) of the 1184-byte report
 	CertChain         *SnpCertChain `json:"cert_chain,omitempty"`
+	// EventLog is the guest kernel's measurement register event log (raw
+	// 49-byte entries, base64 std), read after the report; see
+	// AttachEventLog. Only measurement register mode reads it.
+	EventLog string `json:"event_log,omitempty"`
 }
 
 // SnpCertChain carries the VCEK/VLEK (the only field used) plus the ignored
@@ -114,7 +118,7 @@ func VerifyEvidenceContext(ctx context.Context, ev SnpEvidence, params teetypes.
 			return nil, fmt.Errorf("snp: decoding vcek: %w", err)
 		}
 	}
-	return VerifyReportContext(ctx, reportBytes, vcekDER, params, teetypes.PlatformSNP, MinReportVersion, opts)
+	return verifyReport(ctx, reportBytes, vcekDER, ev.EventLog, params, teetypes.PlatformSNP, MinReportVersion, opts)
 }
 
 // KDS fetch defaults, applied by DefaultKDSGetter to a non-positive argument.
@@ -161,7 +165,19 @@ func VerifyReport(reportBytes, vcekDER []byte, params teetypes.VerifyParams, pla
 // including Zen4c (Bergamo/Siena), which go-sev-guest maps to "Unknown" (see
 // kdsProductLine). ctx bounds the fetch; chain verification itself is always
 // offline against bundled AMD roots.
+//
+// A bare report carries no event log, so in measurement register mode it
+// verifies only a commitment to zero events.
 func VerifyReportContext(ctx context.Context, reportBytes, vcekDER []byte, params teetypes.VerifyParams, platform teetypes.PlatformType, minVersion uint32, opts Options) (*teetypes.VerificationResult, error) {
+	return verifyReport(ctx, reportBytes, vcekDER, "", params, platform, minVersion, opts)
+}
+
+// verifyReport is VerifyReportContext with the evidence's base64 event log,
+// which measurement register mode replays.
+func verifyReport(ctx context.Context, reportBytes, vcekDER []byte, eventLog string, params teetypes.VerifyParams, platform teetypes.PlatformType, minVersion uint32, opts Options) (*teetypes.VerificationResult, error) {
+	if err := checkKMRParams(params, platform); err != nil {
+		return nil, err
+	}
 	report, err := abi.ReportToProto(reportBytes)
 	if err != nil {
 		return nil, fmt.Errorf("snp: parsing report: %w", err)
@@ -242,7 +258,13 @@ func VerifyReportContext(ctx context.Context, reportBytes, vcekDER []byte, param
 
 	// Field/policy validation: VMPL==0, debug policy, report_data, host_data,
 	// minimum TCB. Maps teetypes.VerifyParams onto validate.Options.
-	vOpts, err := validateOptions(params)
+	// In measurement register mode REPORT_DATA is the kernel's commitment, and
+	// checkMeasurementRegisters binds the caller's bytes inside it.
+	validateParams := params
+	if params.ExpectedMeasurementRegisters != nil {
+		validateParams.ExpectedReportData = nil
+	}
+	vOpts, err := validateOptions(validateParams)
 	if err != nil {
 		return nil, err
 	}
@@ -257,13 +279,21 @@ func VerifyReportContext(ctx context.Context, reportBytes, vcekDER []byte, param
 		CollateralVerified: opts.CheckRevocations,
 	}
 	if params.ExpectedReportData != nil {
-		res.ReportDataMatch = teetypes.Ptr(true) // validate enforced it (mismatch errors above)
+		res.ReportDataMatch = teetypes.Ptr(true) // enforced above or by checkMeasurementRegisters below
 	}
 	if params.ExpectedInitDataHash != nil {
 		res.InitDataMatch = teetypes.Ptr(true)
 	}
 	if params.ExpectedLaunchDigest != nil {
 		res.LaunchDigestMatch = teetypes.Ptr(true)
+	}
+	if expected := params.ExpectedMeasurementRegisters; expected != nil {
+		registers, err := checkMeasurementRegisters(report.GetReportData(), eventLog, params.ExpectedReportData, expected)
+		if err != nil {
+			return nil, err
+		}
+		res.Claims.PlatformData["measurement_registers"] = *registers
+		res.MeasurementRegistersMatch = teetypes.Ptr(true)
 	}
 	return res, nil
 }

@@ -46,6 +46,7 @@ toward the reference.
 | Init-data could be spoofed via an unselected PCR[8] | az-snp, az-tdx | `CheckInitData` re-derives the signed selection from the quote message and requires PCR 8 to be present. |
 | **CCEL eventlog → RTMR replay** (was "not yet ported") | tdx | `tdx/ccel.go` parses the TCG2 event log and replays it into RTMR[0-3]. `VerifyEvidence` enforces RTMR[0-2] and reports RTMR[3]. |
 | **`MinTCB.FMC` was silently dropped** | snp, az-snp | A caller-supplied FMC floor is now an explicit error instead of being ignored, so nobody believes they pinned a floor they did not get. |
+| **SNP kernel measurement registers were not verified** | snp | `VerifyParams.ExpectedMeasurementRegisters` replays the evidence's `event_log` and checks `REPORT_DATA = H \|\| C` against the 64-byte `ExpectedReportData`, with Rust's strict mode (launch digest pinned, VMPL 0) and the same fixtures. A mismatch is an error rather than `passed() == false`; az-snp, gcp-snp and TDX refuse the mode. Claims carry `measurement_registers` in Rust's JSON shape. `snp.ReplayEventLog` is Rust's `replay` over the evidence: the registers the log claims at the report's event count, unverified until pinned. |
 | **No per-field size caps on direct calls** | tdx, az-snp, az-tdx | `teetypes.CheckFieldSize` (1 MiB, mirroring Rust's `MAX_EVIDENCE_FIELD_SIZE`) bounds `hcl_report`, `vcek`/`td_quote`/`quote`, `cc_eventlog`, and the vTPM quote fields. |
 
 ### CCEL replay semantics

@@ -9,7 +9,8 @@ import (
 )
 
 // Binding returns the post-launch binding a verified result carries: RTMR[3]
-// on Intel TDX (Size bytes), HOSTDATA on AMD SEV-SNP (HostDataSize bytes).
+// on Intel TDX (Size bytes), HOSTDATA on AMD SEV-SNP (HostDataSize bytes). It
+// is ForPlatform(r.Platform).Binding(r).
 //
 // It takes a whole VerificationResult, not bare Claims, because the value is
 // only meaningful once the hardware signature over it has been checked: the
@@ -19,22 +20,11 @@ import (
 // risks matching a 48-byte TDX value against a 32-byte SNP one; use
 // [VerifyBinding] rather than comparing what this returns.
 func Binding(r *teetypes.VerificationResult) ([]byte, error) {
-	if err := r.Check(); err != nil {
+	b, err := resultBackend(r)
+	if err != nil {
 		return nil, err
 	}
-	if err := checkBindingPlatform(r.Platform); err != nil {
-		return nil, err
-	}
-	if r.Platform.HasRegisters() {
-		return r.Claims.RTMR(3)
-	}
-	// FamilySNP; checkBindingPlatform refused the rest. InitData is HOST_DATA
-	// on SNP. On TDX the same field is MR_CONFIG_ID at 48 bytes, which is why
-	// this arm is platform-gated rather than reading InitData unconditionally.
-	if n := len(r.Claims.InitData); n != HostDataSize {
-		return nil, fmt.Errorf("HOSTDATA claim is %d bytes, want %d", n, HostDataSize)
-	}
-	return r.Claims.InitData, nil
+	return b.Binding(r)
 }
 
 // checkBindingPlatform refuses platforms whose evidence carries no
@@ -53,61 +43,6 @@ func checkBindingPlatform(p teetypes.PlatformType) error {
 	return nil
 }
 
-// expectedBinding returns the value [Binding] must equal for a guest launched
-// with anchor, having measured workloadDigests in that order.
-//
-// anchor is whatever the guest was launched to trust; see [Seed]. It is hashed
-// byte for byte, so pass the exact bytes the guest committed. An empty anchor
-// is refused: its digest is a public constant, so a guest launched with an
-// empty anchor file would verify as bound to nothing in particular.
-//
-// workloadDigests are as for [bindingFromDigest].
-func expectedBinding(p teetypes.PlatformType, anchor []byte, workloadDigests []string) ([]byte, error) {
-	if len(anchor) == 0 {
-		return nil, fmt.Errorf("anchor is empty; a binding to no anchor proves nothing")
-	}
-	digest, err := LaunchFileDigest(p.Family(), anchor)
-	if err != nil {
-		return nil, err
-	}
-	return bindingFromDigest(p, digest, workloadDigests)
-}
-
-// bindingFromDigest returns the value [Binding] must equal for a guest launched
-// with a file of this [LaunchFileDigest], having measured workloadDigests in
-// that order: on TDX, RTMR[3] extended from zero with the digest, as [Seed]
-// does, then with each workload; on SEV-SNP, the digest itself.
-//
-// workloadDigests are canonical "sha256:<64-hex>" strings (see
-// [CanonicalDigest]), deduplicated and in extend order. SEV-SNP has no runtime
-// extends, so a non-empty list there is a policy error rather than a value this
-// function could compute.
-func bindingFromDigest(p teetypes.PlatformType, digest []byte, workloadDigests []string) ([]byte, error) {
-	if err := checkBindingPlatform(p); err != nil {
-		return nil, err
-	}
-	family := p.Family()
-	if err := CheckLaunchFileDigest(family, digest); err != nil {
-		return nil, fmt.Errorf("launch file digest %w", err)
-	}
-	switch family {
-	case teetypes.FamilyTDX:
-		if len(digest) != Size {
-			return nil, fmt.Errorf("launch file digest is %d bytes, want %d on %s", len(digest), Size, family)
-		}
-		reg := FromDigestsSeeded(Extend(Zero, [Size]byte(digest)), workloadDigests)
-		return reg[:], nil
-	case teetypes.FamilySNP:
-		if len(workloadDigests) > 0 {
-			return nil, fmt.Errorf("platform %q has no runtime extends, so %d workload digest(s) cannot be measured into its binding: %w",
-				p, len(workloadDigests), ErrNoRegister)
-		}
-		return bytes.Clone(digest), nil
-	default:
-		return nil, fmt.Errorf("%w %q", ErrUnknownPlatform, p)
-	}
-}
-
 // VerifyBinding reports whether the guest that produced r was launched with
 // anchor, having measured workloadDigests. It resolves the whole TDX-versus-SNP
 // difference — which field carries the binding, how wide it is, and how the
@@ -122,35 +57,45 @@ func bindingFromDigest(p teetypes.PlatformType, digest []byte, workloadDigests [
 // A mismatch is an error naming both values. They are digests, not the anchor
 // itself, so the comparison is a plain one and the error may be logged.
 func VerifyBinding(r *teetypes.VerificationResult, anchor []byte, workloadDigests []string) error {
-	got, err := Binding(r)
+	b, err := resultBackend(r)
 	if err != nil {
 		return err
 	}
-	want, err := expectedBinding(r.Platform, anchor, workloadDigests)
+	return VerifyBindingWith(b, r, anchor, workloadDigests)
+}
+
+// VerifyBindingWith is [VerifyBinding] through backend b, which is how a
+// caller verifies a binding [ForPlatform] never picks, such as [SNPKMR].
+func VerifyBindingWith(b Backend, r *teetypes.VerificationResult, anchor []byte, workloadDigests []string) error {
+	got, err := b.Binding(r)
+	if err != nil {
+		return err
+	}
+	want, err := b.Expect(anchor, workloadDigests)
 	if err != nil {
 		return err
 	}
 	if !bytes.Equal(got, want) {
-		return bindingMismatch(r.Platform, got, want)
+		return bindingMismatch(b, got, want)
 	}
 	return nil
 }
 
-// bindingMismatch names both values of a failed comparison. They are digests,
-// not the anchor itself, so the error may be logged.
-func bindingMismatch(p teetypes.PlatformType, got, want []byte) error {
-	return fmt.Errorf(
-		"guest is not bound to the expected launch binding: %s carries %s, expected %s",
-		bindingName(p), hex.EncodeToString(got), hex.EncodeToString(want))
+// resultBackend is the backend for a verified result's platform.
+func resultBackend(r *teetypes.VerificationResult) (launchFileBackend, error) {
+	if err := r.Check(); err != nil {
+		return nil, err
+	}
+	return forPlatform(r.Platform)
 }
 
-// bindingName names the field the binding lives in, so a mismatch error tells
-// an operator where to look rather than quoting two bare hex strings.
-func bindingName(p teetypes.PlatformType) string {
-	if p.HasRegisters() {
-		return "RTMR[3]"
-	}
-	return "HOSTDATA"
+// bindingMismatch names both values of a failed comparison and the field
+// they live in, so an operator knows where to look. They are digests, not the
+// anchor itself, so the error may be logged.
+func bindingMismatch(b Backend, got, want []byte) error {
+	return fmt.Errorf(
+		"guest is not bound to the expected launch binding: %s carries %s, expected %s",
+		b, hex.EncodeToString(got), hex.EncodeToString(want))
 }
 
 // MatchBindingPrefix returns the k for which the binding r carries equals the
@@ -169,8 +114,17 @@ func bindingName(p teetypes.PlatformType) string {
 // The cost is one SHA-384 per entry, and the list usually comes from the peer,
 // so bound it before calling; armtls caps it at 256.
 func MatchBindingPrefix(r *teetypes.VerificationResult, anchor []byte, claimed []string) (int, error) {
-	return matchBindingPrefix(r, claimed, func(p teetypes.PlatformType) ([]byte, error) {
-		return expectedBinding(p, anchor, nil)
+	b, err := resultBackend(r)
+	if err != nil {
+		return 0, err
+	}
+	return MatchBindingPrefixWith(b, r, anchor, claimed)
+}
+
+// MatchBindingPrefixWith is [MatchBindingPrefix] through backend b.
+func MatchBindingPrefixWith(b Backend, r *teetypes.VerificationResult, anchor []byte, claimed []string) (int, error) {
+	return matchBindingPrefix(b, r, claimed, func() ([]byte, error) {
+		return b.Expect(anchor, nil)
 	})
 }
 
@@ -179,32 +133,36 @@ func MatchBindingPrefix(r *teetypes.VerificationResult, anchor []byte, claimed [
 // the width r's family commits, so one family's digest never matches the
 // other's evidence. An all-zero digest, or the empty file's, is refused.
 func MatchLaunchFileDigestPrefix(r *teetypes.VerificationResult, digest []byte, claimed []string) (int, error) {
-	return matchBindingPrefix(r, claimed, func(p teetypes.PlatformType) ([]byte, error) {
-		return bindingFromDigest(p, digest, nil)
+	b, err := resultBackend(r)
+	if err != nil {
+		return 0, err
+	}
+	return matchBindingPrefix(b, r, claimed, func() ([]byte, error) {
+		return b.fromDigest(digest, nil)
 	})
 }
 
-// matchBindingPrefix returns the k for which the binding r carries equals
-// expected(r.Platform) extended with claimed[:k].
-func matchBindingPrefix(r *teetypes.VerificationResult, claimed []string, expected func(teetypes.PlatformType) ([]byte, error)) (int, error) {
+// matchBindingPrefix returns the k for which the binding b reads from r
+// equals seed() extended with claimed[:k].
+func matchBindingPrefix(b Backend, r *teetypes.VerificationResult, claimed []string, seed func() ([]byte, error)) (int, error) {
 	for i, d := range claimed {
 		if c, err := CanonicalDigest(d); err != nil || c != d {
 			return 0, fmt.Errorf("claimed extension %d (%q) is not a canonical sha256 digest", i, d)
 		}
 	}
-	got, err := Binding(r)
+	got, err := b.Binding(r)
 	if err != nil {
 		return 0, err
 	}
-	want, err := expected(r.Platform)
+	want, err := seed()
 	if err != nil {
 		return 0, err
 	}
 	if bytes.Equal(got, want) {
 		return 0, nil
 	}
-	if !r.Platform.HasRegisters() || len(claimed) == 0 {
-		return 0, bindingMismatch(r.Platform, got, want)
+	if b.Capability().Registers == 0 || len(claimed) == 0 || len(want) != Size {
+		return 0, bindingMismatch(b, got, want)
 	}
 	// SHA-384 chaining makes every prefix fold to a distinct value, so at most
 	// one prefix matches and the first hit is the only one.
@@ -215,6 +173,6 @@ func matchBindingPrefix(r *teetypes.VerificationResult, claimed []string, expect
 			return i + 1, nil
 		}
 	}
-	return 0, fmt.Errorf("guest is not bound to the expected launch binding: RTMR[3] carries %s, which is neither the expected seed %s nor that seed extended with a prefix of the %d claimed digest(s)",
-		hex.EncodeToString(got), hex.EncodeToString(want), len(claimed))
+	return 0, fmt.Errorf("guest is not bound to the expected launch binding: %s carries %s, which is neither the expected seed %s nor that seed extended with a prefix of the %d claimed digest(s)",
+		b, hex.EncodeToString(got), hex.EncodeToString(want), len(claimed))
 }
