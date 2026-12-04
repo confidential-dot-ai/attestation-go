@@ -295,8 +295,8 @@ func TestVerifyWithOptions_MeasurementRegisters(t *testing.T) {
 		"azsnp": func() error { _, err := azsnp.VerifyEvidence(nil, params, snp.Options{}); return err },
 		"aztdx": func() error { _, err := aztdx.VerifyEvidence(nil, params, tdx.Options{}); return err },
 		"tdx":   func() error { _, err := tdx.VerifyEvidence(tdx.TdxEvidence{}, params, tdx.Options{}); return err },
-		"tdx quote": func() error {
-			_, err := tdx.VerifyQuoteBytes(tdxQuote, params, teetypes.PlatformTDX, tdx.Options{})
+		"tdx quote tagged snp": func() error {
+			_, err := tdx.VerifyQuoteBytes(tdxQuote, params, teetypes.PlatformSNP, tdx.Options{})
 			return err
 		},
 	} {
