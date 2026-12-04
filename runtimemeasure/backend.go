@@ -91,7 +91,7 @@ func (b TDXRTMR3) Expect(anchor []byte, extends []string) ([]byte, error) {
 }
 
 func (TDXRTMR3) fromDigest(digest []byte, extends []string) ([]byte, error) {
-	return seededRegister(teetypes.FamilyTDX, digest, extends)
+	return seededRegister(digest, extends)
 }
 
 // SNPHostData is the AMD SEV-SNP launch-time backend: HOSTDATA = [HostData],
@@ -140,9 +140,9 @@ func (SNPHostData) fromDigest(digest []byte, extends []string) ([]byte, error) {
 
 // SNPKMR is one of a bare-metal SEV-SNP guest kernel's measurement registers,
 // used with the TDX convention: the guest seeds register Index with
-// SHA384(anchor), as [Seed] does, then extends one [Event] per workload. The
-// index is the caller's choice and has no default, so no register is read as
-// a mirror of RTMR[3] by accident.
+// SHA384(anchor), as [Seed] does, then extends one [Event] per workload.
+// [ForPlatform] never picks it, so the caller names the register; the zero
+// value is register 0, not a mirror of RTMR[3].
 //
 // Binding reads registers the SEV-SNP verifier replayed from the evidence's
 // event log, so the result must come from verifying with
@@ -189,7 +189,7 @@ func (k SNPKMR) Expect(anchor []byte, extends []string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return seededRegister(teetypes.FamilyTDX, digest, extends)
+	return seededRegister(digest, extends)
 }
 
 func (k SNPKMR) checkIndex() error {
@@ -225,10 +225,10 @@ func anchorDigest(f teetypes.Family, anchor []byte) ([]byte, error) {
 	return LaunchFileDigest(f, anchor)
 }
 
-// seededRegister is a register extended from zero with digest, as [Seed]
-// does, then with each workload.
-func seededRegister(f teetypes.Family, digest []byte, extends []string) ([]byte, error) {
-	if err := CheckLaunchFileDigest(f, digest); err != nil {
+// seededRegister is a SHA-384 register extended from zero with digest, as
+// [Seed] does, then with each workload.
+func seededRegister(digest []byte, extends []string) ([]byte, error) {
+	if err := CheckLaunchFileDigest(teetypes.FamilyTDX, digest); err != nil {
 		return nil, fmt.Errorf("launch file digest %w", err)
 	}
 	reg := FromDigestsSeeded(Extend(Zero, [Size]byte(digest)), extends)

@@ -43,17 +43,6 @@ func checkBindingPlatform(p teetypes.PlatformType) error {
 	return nil
 }
 
-// expectedBinding returns the value [Binding] must equal for a guest launched
-// with anchor, having measured workloadDigests in that order; see
-// [Backend.Expect].
-func expectedBinding(p teetypes.PlatformType, anchor []byte, workloadDigests []string) ([]byte, error) {
-	b, err := forPlatform(p)
-	if err != nil {
-		return nil, err
-	}
-	return b.Expect(anchor, workloadDigests)
-}
-
 // VerifyBinding reports whether the guest that produced r was launched with
 // anchor, having measured workloadDigests. It resolves the whole TDX-versus-SNP
 // difference — which field carries the binding, how wide it is, and how the
