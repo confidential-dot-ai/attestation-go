@@ -586,6 +586,12 @@ They are checked against the SHA-256 quote, which must verify under the
 anchored AK. Nothing binds that AK to the TEE report, so these pins rest on the
 AK anchor, not on the hardware guarantee the `az-*` pins carry.
 
+`VerifyAttestationWithOptions` replaces `VerifyAttestation` and
+`VerifyAttestationWithPCRs`, which trusted the AK carried in the evidence. Pass
+their nonce, TEE nonce and pins as `Nonce`, `TEENonce` and `ExpectedPCRs`, plus
+an AK anchor. In the C library, `VerifyAttestationAnchoredFFI` replaces
+`VerifyAttestationFFI`.
+
 ### Example Usage
 
 ```go
