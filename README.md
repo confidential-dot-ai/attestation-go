@@ -112,15 +112,18 @@ err := runtimemeasure.VerifyBinding(res, anchor, workloadDigests)
 
 `VerifyBinding` picks the backend with `ForPlatform`, which never returns
 `SNPKMR`: only a kernel with the provider has those registers, and no platform
-tag says so. Select it explicitly, on a result verified with
-`ExpectedMeasurementRegisters`. The register follows the TDX convention: a
-`Seed` from the anchor, then one `Event` per workload. This library has no
-in-guest extend for it; the kernel does that.
+tag says so. Select it explicitly. The register follows the TDX convention:
+a `Seed` from the anchor, then one `Event` per workload. The verifier requires
+every register to equal its `ExpectedMeasurementRegisters` entry, so `Expect`
+computes the pin and `VerifyBindingWith` reads it back from the result. The
+evidence's log fixes the committed prefix, so no journal is replayed. This
+library has no in-guest extend for these registers; the kernel does that.
 
 ```go
 kmr := runtimemeasure.SNPKMR{Index: 0}
-err := runtimemeasure.VerifyBindingWith(kmr, res, anchor, workloadDigests)
-k, err := runtimemeasure.MatchBindingPrefixWith(kmr, res, anchor, journal)
+pin, err := kmr.Expect(anchor, workloadDigests) // ExpectedMeasurementRegisters[0]
+// ... verify with that pin, then:
+err = runtimemeasure.VerifyBindingWith(kmr, res, anchor, workloadDigests)
 ```
 
 An in-guest measurer drives the register directly. `Open` returns
@@ -478,7 +481,8 @@ prefix were not quoted and are not judged. A pin without `AcceptExtension`
 still requires the bare seed; `func(string) error { return nil }` accepts any
 list that replays. A list over 256 entries or holding a non-canonical digest is
 refused. SEV-SNP has no
-runtime extends: marshaling omits a list there, parsing refuses one, and
+runtime extends here (kernel measurement registers do not travel in the
+extension): marshaling omits a list there, parsing refuses one, and
 `VerifyWithService` ignores one. `VerifyOffline` does not replay the list; a
 caller pinning an anchor or launch file digest passes `att.RuntimeExtensions`
 to `remote.EnforceImagesWithRuntimeLog`.
