@@ -112,6 +112,11 @@ func TestEnforcePCRsReadsTheQuoteByExactKey(t *testing.T) {
 		{"nested decoy before", `{"tpm_quote":{"MESSAGE":` + withPin + `,"message":` + withoutPin + `}}`, ErrPCRNotAllowed},
 		{"escaped decoy", `{"tpm_quote":{"message":` + withoutPin + `,"me\u017f\u017fage":` + withPin + `}}`, ErrPCRNotAllowed},
 		{"exact duplicate", `{"tpm_quote":{"message":` + withoutPin + `},"tpm_quote":{"message":` + withPin + `}}`, ErrPCRNotAllowed},
+		// The exact member selects the pin, so only the repeat refuses these.
+		{"exact duplicate, first selects the pin", `{"tpm_quote":{"message":` + withPin + `},"tpm_quote":{"message":` + withoutPin + `}}`, ErrPCRNotAllowed},
+		{"nested exact duplicate", `{"tpm_quote":{"message":` + withPin + `,"message":` + withoutPin + `}}`, ErrPCRNotAllowed},
+		{"top-level spelling repeated", `{"tpm_quote":{"message":` + withPin + `},"TPM_QUOTE":{"message":` + withPin + `}}`, ErrPCRNotAllowed},
+		{"nested spelling repeated", `{"tpm_quote":{"message":` + withPin + `,"MESSAGE":` + withPin + `}}`, ErrPCRNotAllowed},
 		{"only another spelling", `{"TPM_QUOTE":{"message":` + withPin + `}}`, ErrPCRNotAllowed},
 		{"truncated", `{"tpm_quote":{"message":` + withPin + `}`, ErrPCRNotAllowed},
 		{"trailing data", `{"tpm_quote":{"message":` + withPin + `}} {}`, ErrPCRNotAllowed},
