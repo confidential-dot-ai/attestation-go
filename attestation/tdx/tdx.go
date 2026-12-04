@@ -60,6 +60,9 @@ type Options struct {
 // normalized claims. When the envelope carries a CCEL event log, it is replayed
 // against the quote's RTMRs (see ccel.go) to bind the log to the signed quote.
 func VerifyEvidence(ev TdxEvidence, params teetypes.VerifyParams, opts Options) (*teetypes.VerificationResult, error) {
+	if err := params.CheckMeasurementRegisters(teetypes.PlatformTDX); err != nil {
+		return nil, fmt.Errorf("tdx: %w", err)
+	}
 	if err := teetypes.CheckFieldSize("quote", len(ev.Quote)); err != nil {
 		return nil, fmt.Errorf("tdx: %w", err)
 	}

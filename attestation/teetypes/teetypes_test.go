@@ -116,3 +116,85 @@ func TestClaimsSMTEnabled(t *testing.T) {
 		t.Fatal("SMTEnabled() on TDX claims accepted, want error")
 	}
 }
+
+func TestClaimsMeasurementRegisters(t *testing.T) {
+	registers := make([][]byte, MeasurementRegisterCount)
+	for i := range registers {
+		registers[i] = bytes.Repeat([]byte{byte(i)}, 48)
+	}
+	native := MeasurementRegisters{EventCount: 3, Registers: registers}
+	wire, err := json.Marshal(native)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tree any
+	if err := json.Unmarshal(wire, &tree); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{"recorded by a verifier", native},
+		{"read off the wire", tree},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Claims{PlatformData: map[string]any{"measurement_registers": tc.value}}
+			got, err := c.MeasurementRegisters()
+			if err != nil {
+				t.Fatalf("MeasurementRegisters() = _, %v", err)
+			}
+			if got.EventCount != 3 || !bytes.Equal(got.Registers[15], registers[15]) {
+				t.Errorf("MeasurementRegisters() = %+v, want %+v", got, native)
+			}
+		})
+	}
+
+	withRegisters := func(registers [][]byte) MeasurementRegisters {
+		return MeasurementRegisters{EventCount: 1, Registers: registers}
+	}
+	short := bytes.Clone(registers[3])[:47]
+	for _, tc := range []struct {
+		name  string
+		data  map[string]any
+		wantE string
+	}{
+		{"absent", map[string]any{}, "no measurement_registers"},
+		{"null", map[string]any{"measurement_registers": nil}, "no measurement_registers"},
+		{"15 registers", map[string]any{"measurement_registers": withRegisters(registers[:15])}, "holds 15"},
+		{"a 47-byte register", map[string]any{"measurement_registers": withRegisters(append(append([][]byte{}, registers[:3]...), append([][]byte{short}, registers[4:]...)...))}, "register 3 is 47 bytes"},
+		{"an unknown field", map[string]any{"measurement_registers": map[string]any{"event_count": 1, "registers": []string{}, "extra": true}}, "unknown field"},
+		{"not an object", map[string]any{"measurement_registers": "ab"}, "measurement_registers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Claims{PlatformData: tc.data}.MeasurementRegisters()
+			if err == nil || !strings.Contains(err.Error(), tc.wantE) {
+				t.Errorf("MeasurementRegisters() = %+v, %v, want an error containing %q", got, err, tc.wantE)
+			}
+		})
+	}
+}
+
+func TestVerifyParamsCheckMeasurementRegisters(t *testing.T) {
+	pinned := VerifyParams{ExpectedMeasurementRegisters: [][]byte{}}
+	for _, tc := range []struct {
+		name     string
+		params   VerifyParams
+		platform PlatformType
+		wantErr  bool
+	}{
+		{"unpinned on tdx", VerifyParams{}, PlatformTDX, false},
+		{"pinned on snp", pinned, PlatformSNP, false},
+		{"pinned on a spelling of snp", pinned, " SNP ", false},
+		{"pinned on gcp-snp", pinned, PlatformGcpSNP, true},
+		{"pinned on az-snp", pinned, PlatformAzSNP, true},
+		{"pinned on tdx", pinned, PlatformTDX, true},
+		{"pinned on an unknown tag", pinned, "nonsense", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.params.CheckMeasurementRegisters(tc.platform); (err != nil) != tc.wantErr {
+				t.Errorf("CheckMeasurementRegisters(%q) = %v, wantErr %v", tc.platform, err, tc.wantErr)
+			}
+		})
+	}
+}

@@ -76,6 +76,11 @@ func VerifyEnvelope(ctx context.Context, env teetypes.AttestationEvidence, param
 	if len(params.ExpectedReportData) > 64 {
 		return nil, fmt.Errorf("expected_report_data is %d bytes (max 64)", len(params.ExpectedReportData))
 	}
+	// snp.VerifyEvidenceContext sees gcp-snp as bare-metal, so the tag is
+	// checked here.
+	if err := params.CheckMeasurementRegisters(env.Platform); err != nil {
+		return nil, err
+	}
 	// Route on the canonicalized tag so the dispatcher accepts exactly what
 	// teetypes.NormalizePlatform/Family say a tag means; the result carries the
 	// canonical constant, never the attester's spelling.
