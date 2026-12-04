@@ -67,6 +67,9 @@ func VerifyBinding(r *teetypes.VerificationResult, anchor []byte, workloadDigest
 // VerifyBindingWith is [VerifyBinding] through backend b, which is how a
 // caller verifies a binding [ForPlatform] never picks, such as [SNPKMR].
 func VerifyBindingWith(b Backend, r *teetypes.VerificationResult, anchor []byte, workloadDigests []string) error {
+	if err := checkCanonical(workloadDigests); err != nil {
+		return err
+	}
 	got, err := b.Binding(r)
 	if err != nil {
 		return err
@@ -145,10 +148,8 @@ func MatchLaunchFileDigestPrefix(r *teetypes.VerificationResult, digest []byte, 
 // matchBindingPrefix returns the k for which the binding b reads from r
 // equals seed() extended with claimed[:k].
 func matchBindingPrefix(b Backend, r *teetypes.VerificationResult, claimed []string, seed func() ([]byte, error)) (int, error) {
-	for i, d := range claimed {
-		if c, err := CanonicalDigest(d); err != nil || c != d {
-			return 0, fmt.Errorf("claimed extension %d (%q) is not a canonical sha256 digest", i, d)
-		}
+	if err := checkCanonical(claimed); err != nil {
+		return 0, err
 	}
 	got, err := b.Binding(r)
 	if err != nil {
@@ -175,4 +176,15 @@ func matchBindingPrefix(b Backend, r *teetypes.VerificationResult, claimed []str
 	}
 	return 0, fmt.Errorf("guest is not bound to the expected launch binding: %s carries %s, which is neither the expected seed %s nor that seed extended with a prefix of the %d claimed digest(s)",
 		b, hex.EncodeToString(got), hex.EncodeToString(want), len(claimed))
+}
+
+// checkCanonical refuses any digest that is not in [CanonicalDigest] form: a
+// guest that extended a raw reference such as "nginx:latest" binds nothing.
+func checkCanonical(digests []string) error {
+	for i, d := range digests {
+		if c, err := CanonicalDigest(d); err != nil || c != d {
+			return fmt.Errorf("claimed extension %d (%q) is not a canonical sha256 digest", i, d)
+		}
+	}
+	return nil
 }
