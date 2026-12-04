@@ -61,16 +61,27 @@ func VerifyAttestationAnchoredFFI(attestationData *C.char, attestationLen C.int,
 	return C.CString(string(jsonBytes)), C.int(len(jsonBytes))
 }
 
+var pemBegin = []byte("-----BEGIN ")
+
 // parseAnchor reads the AK trust anchor: PEM CERTIFICATE blocks become AK
 // roots, PUBLIC KEY blocks become pinned AKs. Anything else is an error.
 func parseAnchor(data []byte) (attestation.VerifyOptions, error) {
 	var opts attestation.VerifyOptions
 	for {
-		var block *pem.Block
-		block, data = pem.Decode(data)
-		if block == nil {
+		data = bytes.TrimLeft(data, " \t\r\n")
+		if len(data) == 0 {
 			break
 		}
+		// pem.Decode skips non-PEM text and malformed blocks, so require the
+		// input to start with a block and the decoded span to hold only it.
+		if !bytes.HasPrefix(data, pemBegin) {
+			return opts, errors.New("AK trust anchor has data that is not PEM")
+		}
+		block, rest := pem.Decode(data)
+		if block == nil || bytes.Count(data[:len(data)-len(rest)], pemBegin) != 1 {
+			return opts, errors.New("AK trust anchor has a malformed PEM block")
+		}
+		data = rest
 		switch block.Type {
 		case "CERTIFICATE":
 			cert, err := x509.ParseCertificate(block.Bytes)
@@ -87,9 +98,6 @@ func parseAnchor(data []byte) (attestation.VerifyOptions, error) {
 		default:
 			return opts, fmt.Errorf("unexpected PEM block %q in AK trust anchor", block.Type)
 		}
-	}
-	if len(bytes.TrimSpace(data)) != 0 {
-		return opts, errors.New("AK trust anchor has data that is not PEM")
 	}
 	if len(opts.TrustedAKs) == 0 && len(opts.TrustedAKRoots) == 0 {
 		return opts, errors.New("no AK trust anchor supplied")
