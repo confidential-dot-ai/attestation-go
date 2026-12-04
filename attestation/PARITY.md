@@ -79,13 +79,14 @@ logic) and were intentionally **not** faked:
   `verifyCRL` explicitly declines to check VCEK serials (`VcekNotRevokedContext`
   discards its certificate argument); Rust checks the VCEK serial against the
   CRL. A revoked VCEK is accepted by Go even with `CheckRevocations: true`.
-- **Turin is not verifiable in Go at all.** `go-sev-guest`'s OID table has no
-  entry for the FMC extension `1.3.6.1.4.1.3704.1.3.9`, so a Turin VCEK fails
+- **Turin is not verifiable in Go at all.** go-sev-guest `main` bundles the
+  Turin roots and has `kds.TCBVersionV1`, but its OID table still has no entry
+  for the FMC extension `1.3.6.1.4.1.3704.1.3.9`, so a Turin VCEK fails
   certificate parsing before any crypto runs; it also requires a 64-byte HWID,
-  while Turin uses a short (8-byte) CHIP_ID. Rust supports Turin fully
-  (bundled Turin ARK/ASK/ASVK, FMC parsing, short HW_ID). This subsumes the
-  `MinTCB.FMC` gap — the floor is unenforceable *and* the platform is
-  unreachable.
+  while Turin uses a short (8-byte) CHIP_ID, and `validate` reads every report
+  TCB in the Milan/Genoa layout. `VerifyReport` refuses a Turin CPUID up front.
+  Rust supports Turin fully (bundled Turin ARK/ASK/ASVK, FMC parsing, short
+  HW_ID). This subsumes the `MinTCB.FMC` gap.
 - **TDX TCB status is not surfaced.** `go-tdx-guest`'s `TdxQuote` returns only
   `error`, so `TCBStatus` / `DcapVerificationStatus` stays unset even though the
   underlying check is stricter than Rust's (see "Where Go is ahead").

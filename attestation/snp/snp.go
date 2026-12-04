@@ -169,6 +169,11 @@ func VerifyReportContext(ctx context.Context, reportBytes, vcekDER []byte, param
 	if v := report.GetVersion(); v < minVersion || v > MaxReportVersion {
 		return nil, fmt.Errorf("snp: unsupported report version %d (want %d..%d)", v, minVersion, MaxReportVersion)
 	}
+	if abi.SevProductFromCpuid1Eax(report.GetCpuid1EaxFms()).GetName() == spb.SevProduct_SEV_PRODUCT_TURIN {
+		// go-sev-guest rejects a Turin VCEK's FMC SPL extension and 8-byte
+		// HWID, and validates every TCB in the Milan/Genoa layout.
+		return nil, fmt.Errorf("snp: Turin reports are not verifiable: go-sev-guest cannot parse Turin VCEKs")
+	}
 
 	// Route the supplied endorsement cert (cert_chain.vcek) to the field that
 	// matches how the report was signed: VCEK (per-chip) or VLEK (per-CSP,
