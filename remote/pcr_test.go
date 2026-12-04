@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
@@ -32,6 +33,14 @@ func pcrKey(i int) string {
 // azEvidence builds Azure-shaped evidence whose tpm_quote selects exactly the
 // given PCRs. The digest is not checked here; the service does that.
 func azEvidence(platform teetypes.PlatformType, selected ...int) teetypes.AttestationEvidence {
+	body, _ := json.Marshal(map[string]any{"tpm_quote": map[string]any{
+		"message": quoteMessage(selected...), "signature": "", "pcrs": []string{},
+	}})
+	return teetypes.AttestationEvidence{Platform: platform, Evidence: body}
+}
+
+// quoteMessage returns a hex TPMS_ATTEST quote selecting exactly the given PCRs.
+func quoteMessage(selected ...int) string {
 	var bitmap [3]byte
 	for _, i := range selected {
 		bitmap[i/8] |= 1 << (i % 8)
@@ -48,10 +57,7 @@ func azEvidence(platform teetypes.PlatformType, selected ...int) teetypes.Attest
 	msg = append(msg, bitmap[:]...)
 	msg = append(msg, 0x00, 0x20)
 	msg = append(msg, make([]byte, 32)...) // pcrDigest
-	body, _ := json.Marshal(map[string]any{"tpm_quote": map[string]any{
-		"message": hex.EncodeToString(msg), "signature": "", "pcrs": []string{},
-	}})
-	return teetypes.AttestationEvidence{Platform: platform, Evidence: body}
+	return hex.EncodeToString(msg)
 }
 
 func TestEnforcePCRs(t *testing.T) {
@@ -78,6 +84,48 @@ func TestEnforcePCRs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			err := EnforcePCRs(tc.evidence, claims, tc.pinned)
 			if !errors.Is(err, tc.want) {
+				t.Fatalf("EnforcePCRs() = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// The service reads tpm_quote and message by exact key. The selection must come
+// from those same members, or a second spelling the service ignores could
+// widen it. Documents are written by hand: json.Marshal sorts keys, which would
+// put the upper-case spelling first.
+func TestEnforcePCRsReadsTheQuoteByExactKey(t *testing.T) {
+	claims := claimsWithPCRs(map[int][]byte{11: pcr(11)})
+	pinned := map[int][]byte{11: pcr(11)}
+	withoutPin := strconv.Quote(quoteMessage(0, 1, 2, 3, 4, 5, 6, 7))
+	withPin := strconv.Quote(quoteMessage(11))
+
+	for _, tc := range []struct {
+		name     string
+		evidence string
+		want     error
+	}{
+		{"exact keys", `{"tpm_quote":{"message":` + withPin + `,"signature":""}}`, nil},
+		{"top-level decoy after", `{"tpm_quote":{"message":` + withoutPin + `},"TPM_QUOTE":{"message":` + withPin + `}}`, ErrPCRNotAllowed},
+		{"top-level decoy before", `{"TPM_QUOTE":{"message":` + withPin + `},"tpm_quote":{"message":` + withoutPin + `}}`, ErrPCRNotAllowed},
+		{"nested decoy after", `{"tpm_quote":{"message":` + withoutPin + `,"MESSAGE":` + withPin + `}}`, ErrPCRNotAllowed},
+		{"nested decoy before", `{"tpm_quote":{"MESSAGE":` + withPin + `,"message":` + withoutPin + `}}`, ErrPCRNotAllowed},
+		{"escaped decoy", `{"tpm_quote":{"message":` + withoutPin + `,"me\u017f\u017fage":` + withPin + `}}`, ErrPCRNotAllowed},
+		{"exact duplicate", `{"tpm_quote":{"message":` + withoutPin + `},"tpm_quote":{"message":` + withPin + `}}`, ErrPCRNotAllowed},
+		// The exact member selects the pin, so only the repeat refuses these.
+		{"exact duplicate, first selects the pin", `{"tpm_quote":{"message":` + withPin + `},"tpm_quote":{"message":` + withoutPin + `}}`, ErrPCRNotAllowed},
+		{"nested exact duplicate", `{"tpm_quote":{"message":` + withPin + `,"message":` + withoutPin + `}}`, ErrPCRNotAllowed},
+		{"top-level spelling repeated", `{"tpm_quote":{"message":` + withPin + `},"TPM_QUOTE":{"message":` + withPin + `}}`, ErrPCRNotAllowed},
+		{"nested spelling repeated", `{"tpm_quote":{"message":` + withPin + `,"MESSAGE":` + withPin + `}}`, ErrPCRNotAllowed},
+		{"only another spelling", `{"TPM_QUOTE":{"message":` + withPin + `}}`, ErrPCRNotAllowed},
+		{"truncated", `{"tpm_quote":{"message":` + withPin + `}`, ErrPCRNotAllowed},
+		{"trailing data", `{"tpm_quote":{"message":` + withPin + `}} {}`, ErrPCRNotAllowed},
+		{"not an object", `[{"tpm_quote":{"message":` + withPin + `}}]`, ErrPCRNotAllowed},
+		{"null quote", `{"tpm_quote":null}`, ErrPCRNotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := teetypes.AttestationEvidence{Platform: teetypes.PlatformAzSNP, Evidence: json.RawMessage(tc.evidence)}
+			if err := EnforcePCRs(ev, claims, pinned); !errors.Is(err, tc.want) {
 				t.Fatalf("EnforcePCRs() = %v, want %v", err, tc.want)
 			}
 		})
