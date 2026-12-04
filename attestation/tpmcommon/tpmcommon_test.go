@@ -309,3 +309,30 @@ func TestQuoteShapeRejected(t *testing.T) {
 		t.Fatalf("VerifyTPMPCRs(SHA-256 quote) = %v, want nil", err)
 	}
 }
+
+func TestVerifyHCLVarDataBinding(t *testing.T) {
+	varData := []byte(`{"keys":[]}`)
+	sum := sha256.Sum256(varData)
+	bound := append(sum[:], make([]byte, 32)...)
+	wrong := bytes.Clone(bound)
+	wrong[0] ^= 0xFF
+	tests := []struct {
+		name       string
+		reportData []byte
+		wantErr    bool
+	}{
+		{"bound", bound, false},
+		{"exactly 32 bytes", sum[:], false},
+		{"other var_data", wrong, true},
+		{"report_data shorter than 32 bytes", sum[:31], true},
+		{"empty report_data", nil, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := VerifyHCLVarDataBinding(tc.reportData, varData)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("VerifyHCLVarDataBinding() = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
