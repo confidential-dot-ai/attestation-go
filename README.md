@@ -342,8 +342,8 @@ collateral, TDX accepts only the `UpToDate` TCB status unless
 `tdx.Options.AcceptedTCBStatuses` names the statuses to accept;
 guest-side generation (`attest`) for the envelope platforms is not implemented,
 so these platforms verify only — launch-measurement *prediction* is
-implemented, see `launchmeasure`; Turin FMC TCB and Genoa-family model `0xA0`
-(Bergamo/Siena) offline root selection are gated by go-sev-guest support.
+implemented, see `launchmeasure`; Turin reports are refused because
+go-sev-guest cannot parse Turin VCEKs.
 
 ## Reference values (`refvalues`)
 
