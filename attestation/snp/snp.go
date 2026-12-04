@@ -178,6 +178,10 @@ func verifyReport(ctx context.Context, reportBytes, vcekDER []byte, eventLog str
 	if err := checkKMRParams(params, platform); err != nil {
 		return nil, err
 	}
+	// az-snp checks its pins on the vTPM quote and passes none down.
+	if len(params.ExpectedPCRs) > 0 {
+		return nil, fmt.Errorf("snp: %d PCR pin(s) set but an SNP report carries no vTPM PCRs", len(params.ExpectedPCRs))
+	}
 	report, err := abi.ReportToProto(reportBytes)
 	if err != nil {
 		return nil, fmt.Errorf("snp: parsing report: %w", err)

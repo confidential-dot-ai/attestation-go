@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -463,6 +464,15 @@ func TestVerifyReport_BindingFlags(t *testing.T) {
 	}
 	if res.InitDataMatch == nil || !*res.InitDataMatch {
 		t.Errorf("InitDataMatch = %v, want true", res.InitDataMatch)
+	}
+}
+
+// TestVerifyReport_RefusesPCRPins refuses a PCR pin before any verification:
+// an SNP report has no vTPM PCRs, so the pin cannot be checked.
+func TestVerifyReport_RefusesPCRPins(t *testing.T) {
+	params := teetypes.VerifyParams{ExpectedPCRs: map[int][]byte{4: make([]byte, 32)}}
+	if _, err := VerifyReport(milanReport, milanVcek, params, teetypes.PlatformSNP, MinReportVersionAzure, Options{}); err == nil || !strings.Contains(err.Error(), "PCR pin") {
+		t.Fatalf("VerifyReport(PCR pin) = %v, want PCR pin refusal", err)
 	}
 }
 

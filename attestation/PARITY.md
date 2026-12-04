@@ -50,7 +50,7 @@ toward the reference.
 | **Migration agent permitted** | snp, az-snp | The guest policy no longer allows `MIGRATE_MA`, matching Rust. |
 | **`MinTCB` floored the reported TCB only** | snp, az-snp | It also floors the committed and launch TCB, matching Rust. |
 | **No per-field size caps on direct calls** | tdx, az-snp, az-tdx | `teetypes.CheckFieldSize` (1 MiB, mirroring Rust's `MAX_EVIDENCE_FIELD_SIZE`) bounds `hcl_report`, `vcek`/`td_quote`/`quote`, `cc_eventlog`, and the vTPM quote fields. |
-| No library-level PCR pins (only `remote.EnforcePCRs`) | az-snp, az-tdx, legacy GCE | `VerifyParams.ExpectedPCRs` pins vTPM PCRs; a pin outside the signed selection is an error, and so is a pin on a platform without a vTPM quote (refused by `teeverify` and `tdx`; a direct `snp.VerifyEvidence` call still ignores it). `tpmcommon.CheckPCRPins` is the shared rule, also behind `remote.EnforcePCRs` and `attestation.VerifyAttestationWithPCRs`. Rust reports a mismatch as `pcrs_match: false`; Go errors and sets `PCRsMatch` true. |
+| No library-level PCR pins (only `remote.EnforcePCRs`) | az-snp, az-tdx, legacy GCE | `VerifyParams.ExpectedPCRs` pins vTPM PCRs; a pin outside the signed selection is an error, and so is a pin on a platform without a vTPM quote (refused by `teeverify`, `tdx` and `snp`). `tpmcommon.CheckPCRPins` is the shared rule, also behind `remote.EnforcePCRs` and `attestation.VerifyAttestationWithPCRs`. Rust reports a mismatch as `pcrs_match: false`; Go errors and sets `PCRsMatch` true. |
 | TPMS_ATTEST type and PCR bank were not checked | az-snp, az-tdx | The quote must be `TPM_ST_ATTEST_QUOTE` (0x8018) over exactly one SHA-256 selection, like Rust's `is_sha256_quote`. Go also checks the `\xFFTCG` magic there. |
 
 ### CCEL replay semantics
