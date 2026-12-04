@@ -169,6 +169,9 @@ func (k SNPKMR) Binding(r *teetypes.VerificationResult) ([]byte, error) {
 	if err := r.Check(); err != nil {
 		return nil, err
 	}
+	if r.Platform.Family() == teetypes.FamilyUnknown {
+		return nil, fmt.Errorf("%w %q", ErrUnknownPlatform, r.Platform)
+	}
 	if p := teetypes.NormalizePlatform(string(r.Platform)); p != teetypes.PlatformSNP {
 		return nil, fmt.Errorf("platform %q: kernel measurement registers are verified on bare-metal snp only: %w", r.Platform, ErrNoRegister)
 	}

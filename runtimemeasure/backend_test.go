@@ -96,6 +96,7 @@ func TestBackendBindingRefusals(t *testing.T) {
 		{"kmr of gcp-snp", SNPKMR{}, kmrResult(teetypes.PlatformGcpSNP, 0, seed[:]), "bare-metal", ErrNoRegister},
 		{"kmr of az-snp", SNPKMR{}, kmrResult(teetypes.PlatformAzSNP, 0, seed[:]), "bare-metal", ErrNoRegister},
 		{"kmr of tdx", SNPKMR{}, tdxResult(teetypes.PlatformTDX, seed[:]), "bare-metal", ErrNoRegister},
+		{"kmr of an unknown tag", SNPKMR{}, kmrResult("nonsense", 0, seed[:]), "", ErrUnknownPlatform},
 		{"kmr without registers", SNPKMR{}, snpResult(teetypes.PlatformSNP, hostData[:]), "no measurement_registers", nil},
 		{"kmr index -1", SNPKMR{Index: -1}, kmrResult(teetypes.PlatformSNP, 0, seed[:]), "out of range", nil},
 		{"kmr index 16", SNPKMR{Index: 16}, kmrResult(teetypes.PlatformSNP, 0, seed[:]), "out of range", nil},
@@ -104,6 +105,9 @@ func TestBackendBindingRefusals(t *testing.T) {
 			got, err := tc.backend.Binding(tc.result)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || (tc.errIs != nil && !errors.Is(err, tc.errIs)) {
 				t.Fatalf("Binding() = %x, %v, want an error containing %q matching %v", got, err, tc.wantErr, tc.errIs)
+			}
+			if errors.Is(err, ErrNoRegister) && errors.Is(err, ErrUnknownPlatform) {
+				t.Fatalf("Binding() = %v, matching both ErrNoRegister and ErrUnknownPlatform", err)
 			}
 		})
 	}
