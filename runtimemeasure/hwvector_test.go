@@ -71,6 +71,9 @@ func verifyHWVector(t *testing.T) (*teetypes.VerificationResult, hwManifest) {
 	if err := json.Unmarshal(readHW(t, "manifest.json"), &m); err != nil {
 		t.Fatal(err)
 	}
+	if m.CapturedUTC.IsZero() || len(m.Files) == 0 {
+		t.Fatal("manifest names no capture time or files")
+	}
 	for _, f := range m.Files {
 		if sum := sha256.Sum256(readHW(t, f.Path)); hex.EncodeToString(sum[:]) != f.SHA256 {
 			t.Fatalf("%s does not match its manifest digest", f.Path)
@@ -80,14 +83,19 @@ func verifyHWVector(t *testing.T) (*teetypes.VerificationResult, hwManifest) {
 	if err := json.Unmarshal(readHW(t, "collateral/go-pcs.json"), &pcs); err != nil {
 		t.Fatal(err)
 	}
-	opts := teeverify.Options{TDX: tdx.Options{CheckRevocations: true, GetCollateral: true, Getter: pcs, Now: m.CapturedUTC}}
+	opts := teeverify.Options{TDX: tdx.Options{
+		CheckRevocations:    true,
+		GetCollateral:       true,
+		Getter:              pcs,
+		Now:                 m.CapturedUTC,
+		AcceptedTCBStatuses: []teetypes.TdxTcbStatus{teetypes.TdxUpToDate},
+	}}
 	res, err := teeverify.VerifyWithOptions(readHW(t, "evidence.json"), teetypes.VerifyParams{ExpectedReportData: readHW(t, "nonce.bin")}, opts)
 	if err != nil {
 		t.Fatalf("verify the captured quote at %s: %v", m.CapturedUTC, err)
 	}
-	// go-tdx-guest accepts UpToDate only, which the capture recorded.
-	if !res.CollateralVerified || m.TCBStatus != string(teetypes.TdxUpToDate) {
-		t.Fatalf("collateral verified %v with TCB status %q, want true and UpToDate", res.CollateralVerified, m.TCBStatus)
+	if res.TCBStatus == nil || string(res.TCBStatus.TCBStatus) != m.TCBStatus {
+		t.Fatalf("TCB status = %+v, want %s", res.TCBStatus, m.TCBStatus)
 	}
 	// The CCEL replays RTMR[0-2]; RTMR[3] holds runtime extends it never logs.
 	if res.EventlogVerified == nil || !*res.EventlogVerified || res.RTMR3ReplayMatch == nil || *res.RTMR3ReplayMatch {
