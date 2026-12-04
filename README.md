@@ -573,11 +573,13 @@ evidence is never trusted on its own. Set exactly one of:
 - `TrustedAKs`: AK public keys you enrolled out of band, for example when the
   machine was provisioned.
 - `TrustedAKRoots`: CA roots that sign the AK certificate in the evidence, for
-  example `server.GceEKRoots` for the GCE `gceAK` key. The default `AK` key
-  from `Attest` has no certificate, so pin it with `TrustedAKs` instead.
+  example `server.GceEKRoots` with `AKIntermediates: server.GceEKIntermediates`
+  for the GCE `gceAK` key. The default `AK` key from `Attest` has no
+  certificate, so pin it with `TrustedAKs` instead.
 
 Evidence must also carry an SEV-SNP or TDX report that matches the event log.
-Set `AllowNoTEE` to accept TPM-only evidence.
+Set `AllowNoTEE` to accept TPM-only evidence from a machine whose event log
+declares neither technology.
 
 To pin vTPM PCRs (SHA-256), set `ExpectedPCRs` to a `map[int][]byte` of pins.
 They are checked against the SHA-256 quote, which must verify under the
@@ -632,7 +634,9 @@ make clean
 
 The library exports `VerifyAttestationAnchoredFFI`. Its last argument is a PEM
 buffer holding the AK trust anchor: `PUBLIC KEY` blocks for pinned AKs, or
-`CERTIFICATE` blocks for AK roots, not both. Verification fails without one.
+`CERTIFICATE` blocks for trusted AK CAs, not both. Each certificate is trusted
+as a chain anchor, so include any intermediate CA the evidence does not carry.
+Verification fails without an anchor, and the TEE report is always required.
 
 ## License
 

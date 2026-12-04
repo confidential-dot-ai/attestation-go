@@ -147,6 +147,7 @@ materially weaker than both `snp.go`/`tdx.go` and the Rust reference:
 
 **This path is reachable**: `attestation.VerifyAttestationWithOptions` is
 exported and re-exported as a C FFI symbol in `cmd/ffi/main.go`. It requires a
-caller-supplied AK anchor (pinned AKs or AK certificate roots) and, unless
-`AllowNoTEE` is set, an SNP or TDX report. It should still be hardened (pin
+caller-supplied AK anchor (pinned AKs or AK certificate roots) and an SNP or
+TDX report; `AllowNoTEE` waives the report only when the event log declares
+neither technology. It should still be hardened (pin
 VMPL 0, gate debug, disable cert fetching) or removed if no consumer remains.
