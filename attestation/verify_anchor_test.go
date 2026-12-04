@@ -187,6 +187,11 @@ func TestVerifyAttestationWithOptionsAnchor(t *testing.T) {
 	}
 	otherRoot, _ := newCA(t, nil, nil)
 
+	// A genuine AK certificate attached to quotes signed by another key.
+	borrowedAtt, _ := forge(t)
+	borrowedAtt.AkCert = certifiedAtt.AkCert
+	borrowed := marshal(t, borrowedAtt)
+
 	tests := []struct {
 		name     string
 		evidence []byte
@@ -243,6 +248,12 @@ func TestVerifyAttestationWithOptionsAnchor(t *testing.T) {
 			evidence: certified,
 			opts:     VerifyOptions{TrustedAKRoots: []*x509.Certificate{otherRoot}, AKIntermediates: []*x509.Certificate{intermediate}},
 			wantErr:  "did not chain to a trusted root",
+		},
+		{
+			name:     "AK certificate for another key, its root and intermediate",
+			evidence: borrowed,
+			opts:     VerifyOptions{TrustedAKRoots: []*x509.Certificate{root}, AKIntermediates: []*x509.Certificate{intermediate}},
+			wantErr:  "failed to verify quote",
 		},
 		{
 			name:     "certified evidence, enrolled AK pinned",
