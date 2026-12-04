@@ -303,10 +303,50 @@ func TestQuoteShapeRejected(t *testing.T) {
 			if sel, err := SignedPCRSelection(tc.msg); err == nil {
 				t.Errorf("SignedPCRSelection() = %v, want error", sel)
 			}
+			if _, err := CheckPCRs(tc.msg, pcrs, map[int][]byte{0: pcrs[0]}); err == nil {
+				t.Error("CheckPCRs() = nil error, want error")
+			}
 		})
 	}
 	if err := VerifyTPMPCRs(buildTPMSAttest(nil, sel, digest[:]), pcrs); err != nil {
 		t.Fatalf("VerifyTPMPCRs(SHA-256 quote) = %v, want nil", err)
+	}
+}
+
+func TestCheckPCRs(t *testing.T) {
+	pcrs := make([][]byte, 24)
+	for i := range pcrs {
+		pcrs[i] = bytes.Repeat([]byte{byte(i)}, 32)
+	}
+	msg := buildTPMSAttest(nil, []byte{3, 0xFF, 0x00, 0x00}, make([]byte, 32)) // PCRs 0-7
+	rejects := []struct {
+		name string
+		pcrs [][]byte
+		pins map[int][]byte
+	}{
+		{"mismatch", pcrs, map[int][]byte{4: pcrs[5]}},
+		{"outside signed selection", pcrs, map[int][]byte{8: pcrs[8]}},
+		{"one inside one outside", pcrs, map[int][]byte{4: pcrs[4], 9: pcrs[9]}},
+		{"index out of range", pcrs, map[int][]byte{24: pcrs[0]}},
+		{"negative index", pcrs, map[int][]byte{-1: pcrs[0]}},
+		{"short pin", pcrs, map[int][]byte{4: pcrs[4][:31]}},
+		{"long pin", pcrs, map[int][]byte{4: append(bytes.Clone(pcrs[4]), 0)}},
+		{"selected PCR not supplied", pcrs[:4], map[int][]byte{6: pcrs[6]}},
+	}
+	for _, tc := range rejects {
+		t.Run(tc.name, func(t *testing.T) {
+			if m, err := CheckPCRs(msg, tc.pcrs, tc.pins); err == nil {
+				t.Fatalf("CheckPCRs(pins %v) = %v, nil, want error", tc.pins, m)
+			}
+		})
+	}
+
+	if m, err := CheckPCRs(msg, pcrs, nil); m != nil || err != nil {
+		t.Fatalf("CheckPCRs(no pins) = %v, %v, want nil, nil", m, err)
+	}
+	m, err := CheckPCRs(msg, pcrs, map[int][]byte{0: pcrs[0], 7: pcrs[7]})
+	if err != nil || m == nil || !*m {
+		t.Fatalf("CheckPCRs(matching pins) = %v, %v, want true, nil", m, err)
 	}
 }
 

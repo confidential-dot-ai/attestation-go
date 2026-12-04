@@ -76,6 +76,11 @@ func VerifyEnvelope(ctx context.Context, env teetypes.AttestationEvidence, param
 	if len(params.ExpectedReportData) > 64 {
 		return nil, fmt.Errorf("expected_report_data is %d bytes (max 64)", len(params.ExpectedReportData))
 	}
+	// A PCR pin only means something against a vTPM quote; elsewhere it is a
+	// check that cannot run, so it rejects rather than passing unchecked.
+	if len(params.ExpectedPCRs) > 0 && !env.Platform.HasVTPMQuote() {
+		return nil, fmt.Errorf("%d PCR pin(s) set but platform %q carries no vTPM quote", len(params.ExpectedPCRs), env.Platform)
+	}
 	// Route on the canonicalized tag so the dispatcher accepts exactly what
 	// teetypes.NormalizePlatform/Family say a tag means; the result carries the
 	// canonical constant, never the attester's spelling.

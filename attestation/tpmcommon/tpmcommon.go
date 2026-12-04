@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"strings"
@@ -51,6 +52,7 @@ const (
 	tpmAlgNull       = 0x0010
 	tpmAttestMagic   = 0xFF544347 // "\xFFTCG"
 	tpmSTAttestQuote = 0x8018
+	pcrDigestSize    = sha256.Size
 )
 
 var rsaDefaultExponent = []byte{0x01, 0x00, 0x01}
@@ -503,6 +505,61 @@ func parseQuoteInfo(message []byte) ([]int, []byte, error) {
 		return nil, nil, fmt.Errorf("truncated at PCR digest data")
 	}
 	return selected, message[off : off+int(digestSize)], nil
+}
+
+// CheckPCRs enforces pinned PCR values against a vTPM quote, returning nil when
+// nothing is pinned and a non-nil *bool true otherwise; any mismatch is an
+// error. Only PCRs in the quote's signed selection are authenticated, so a pin
+// outside it is refused (see CheckPCRPins). Callers must have verified the
+// quote signature and run VerifyTPMPCRs first.
+func CheckPCRs(message []byte, pcrs [][]byte, pinned map[int][]byte) (*bool, error) {
+	if len(pinned) == 0 {
+		return nil, nil
+	}
+	selected, _, err := parseQuoteInfo(message)
+	if err != nil {
+		return nil, fmt.Errorf("PCR pins: %w", err)
+	}
+	err = CheckPCRPins(selected, func(i int) ([]byte, error) {
+		if i >= len(pcrs) {
+			return nil, fmt.Errorf("PCR[%d] is selected but only %d PCRs present", i, len(pcrs))
+		}
+		return pcrs[i], nil
+	}, pinned)
+	if err != nil {
+		return nil, err
+	}
+	return teetypes.Ptr(true), nil
+}
+
+// CheckPCRPins is the PCR pin rule every vTPM path shares: each pin names an
+// index in 0..teetypes.PCRCount-1 and a 32-byte SHA-256 value, lies inside the
+// signed selection, and equals the value signed returns for it. signed is
+// called only for indices in selected. Pins are checked in ascending index
+// order so the error an operator sees is stable across runs.
+func CheckPCRPins(selected []int, signed func(int) ([]byte, error), pinned map[int][]byte) error {
+	indices := slices.Sorted(maps.Keys(pinned))
+	for _, idx := range indices {
+		if idx < 0 || idx >= teetypes.PCRCount {
+			return fmt.Errorf("PCR pin index %d out of range 0..%d", idx, teetypes.PCRCount-1)
+		}
+		if n := len(pinned[idx]); n != pcrDigestSize {
+			return fmt.Errorf("PCR[%d] pin is %d bytes, want %d", idx, n, pcrDigestSize)
+		}
+	}
+	for _, idx := range indices {
+		if !slices.Contains(selected, idx) {
+			return fmt.Errorf("PCR[%d] is pinned but not in the quote's signed PCR selection %v", idx, selected)
+		}
+		got, err := signed(idx)
+		if err != nil {
+			return err
+		}
+		if subtle.ConstantTimeCompare(got, pinned[idx]) != 1 {
+			return fmt.Errorf("PCR[%d] does not match its pin", idx)
+		}
+	}
+	return nil
 }
 
 // ApplyTPMClaims overlays the vTPM data onto bare-platform claims: signed_data

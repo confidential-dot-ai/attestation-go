@@ -113,15 +113,17 @@ func VerifyEvidence(inner []byte, params teetypes.VerifyParams, opts tdx.Options
 	}
 
 	// TDX DCAP layer: verify the TD quote. Forward every param to the HW layer
-	// EXCEPT the two that bind at the vTPM layer rather than the TD report: the
-	// nonce (ExpectedReportData, checked against the TPM quote's extraData above)
-	// and init-data (ExpectedInitDataHash, checked against PCR[8]). Deriving from
-	// params and nulling only those two is fail-safe — a future HW-property field
-	// (e.g. the launch measurement MR_TD and RTMRs, which live in the TD report)
-	// flows through by default instead of being silently dropped.
+	// EXCEPT the three that bind at the vTPM layer rather than the TD report: the
+	// nonce (ExpectedReportData, checked against the TPM quote's extraData above),
+	// init-data (ExpectedInitDataHash, checked against PCR[8]) and the PCR pins.
+	// Deriving from params and nulling only those is fail-safe — a future
+	// HW-property field (e.g. the launch measurement MR_TD and RTMRs, which live
+	// in the TD report) flows through by default instead of being silently
+	// dropped.
 	hwParams := params
 	hwParams.ExpectedReportData = nil
 	hwParams.ExpectedInitDataHash = nil
+	hwParams.ExpectedPCRs = nil
 	hw, err := tdx.VerifyQuoteBytes(tdQuoteBytes, hwParams, teetypes.PlatformAzTDX, opts)
 	if err != nil {
 		return nil, err
@@ -135,9 +137,14 @@ func VerifyEvidence(inner []byte, params teetypes.VerifyParams, opts tdx.Options
 	if err != nil {
 		return nil, err
 	}
+	pcrsMatch, err := tpmcommon.CheckPCRs(quote.Message, quote.PCRs, params.ExpectedPCRs)
+	if err != nil {
+		return nil, err
+	}
 
 	tpmcommon.ApplyTPMClaims(&hw.Claims, quote.PCRs, quote.Message)
 	hw.ReportDataMatch = reportDataMatch
 	hw.InitDataMatch = initDataMatch
+	hw.PCRsMatch = pcrsMatch
 	return hw, nil
 }
