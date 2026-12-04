@@ -48,7 +48,7 @@ toward the reference.
 | **`MinTCB.FMC` was silently dropped** | snp, az-snp | A caller-supplied FMC floor is now an explicit error instead of being ignored, so nobody believes they pinned a floor they did not get. |
 | **SNP kernel measurement registers were not verified** | snp | `VerifyParams.ExpectedMeasurementRegisters` replays the evidence's `event_log` and checks `REPORT_DATA = H \|\| C` against the 64-byte `ExpectedReportData`, with Rust's strict mode (launch digest pinned, VMPL 0) and the same fixtures. A mismatch is an error rather than `passed() == false`; az-snp, gcp-snp and TDX refuse the mode. Claims carry `measurement_registers` in Rust's JSON shape. `snp.ReplayEventLog` is Rust's `replay` over the evidence: the registers the log claims at the report's event count, unverified until pinned. |
 | **No per-field size caps on direct calls** | tdx, az-snp, az-tdx | `teetypes.CheckFieldSize` (1 MiB, mirroring Rust's `MAX_EVIDENCE_FIELD_SIZE`) bounds `hcl_report`, `vcek`/`td_quote`/`quote`, `cc_eventlog`, and the vTPM quote fields. |
-| No library-level PCR pins (only `remote.EnforcePCRs`) | az-snp, az-tdx, legacy GCE | `VerifyParams.ExpectedPCRs` pins vTPM PCRs; a pin outside the signed selection is an error, and so is a pin on a platform without a vTPM quote (refused by `teeverify`, `tdx` and `snp`). `tpmcommon.CheckPCRPins` is the shared rule, also behind `remote.EnforcePCRs` and `attestation.VerifyAttestationWithPCRs`. Rust reports a mismatch as `pcrs_match: false`; Go errors and sets `PCRsMatch` true. |
+| No library-level PCR pins (only `remote.EnforcePCRs`) | az-snp, az-tdx, legacy GCE | `VerifyParams.ExpectedPCRs` pins vTPM PCRs; a pin outside the signed selection is an error, and so is a pin on a platform without a vTPM quote (refused by `teeverify`, `tdx` and `snp`). `tpmcommon.CheckPCRPins` is the shared rule, also behind `remote.EnforcePCRs` and `attestation.VerifyOptions.ExpectedPCRs`. Rust reports a mismatch as `pcrs_match: false`; Go errors and sets `PCRsMatch` true. |
 | TPMS_ATTEST type and PCR bank were not checked | az-snp, az-tdx | The quote must be `TPM_ST_ATTEST_QUOTE` (0x8018) over exactly one SHA-256 selection, like Rust's `is_sha256_quote`. Go also checks the `\xFFTCG` magic there. |
 
 ### CCEL replay semantics
@@ -141,12 +141,12 @@ materially weaker than both `snp.go`/`tdx.go` and the Rust reference:
 - `verify_tdx.go:17` passes empty validation options — **no debug gating**.
 - Both run with zero-value verification options: KDS cert fetching on, no
   revocation checks.
-- The vTPM quote is trusted under the AK the attestation carries, and
-  nothing binds that AK to the TEE report. PCR pins through
-  `VerifyAttestationWithPCRs` therefore say what that AK signed, not what the
+- Nothing binds the caller-anchored AK to the TEE report. PCR pins through
+  `VerifyOptions.ExpectedPCRs` therefore say what that AK signed, not what the
   hardware measured.
 
-**This path is reachable**: `attestation.VerifyAttestation` is exported and
-re-exported as a C FFI symbol in `cmd/ffi/main.go`. It should either be hardened
-(pin VMPL 0, gate debug, disable cert fetching) or removed if no consumer
-remains.
+**This path is reachable**: `attestation.VerifyAttestationWithOptions` is
+exported and re-exported as a C FFI symbol in `cmd/ffi/main.go`. It requires a
+caller-supplied AK anchor (pinned AKs or AK certificate roots) and, unless
+`AllowNoTEE` is set, an SNP or TDX report. It should still be hardened (pin
+VMPL 0, gate debug, disable cert fetching) or removed if no consumer remains.
