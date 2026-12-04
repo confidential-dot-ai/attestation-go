@@ -1,0 +1,228 @@
+package runtimemeasure
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-sev-guest/abi"
+
+	"github.com/confidential-dot-ai/attestation-go/attestation/snp"
+	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+)
+
+// kmrResult builds a verified-result stand-in whose kernel measurement
+// registers are zero except register index, which holds reg.
+func kmrResult(p teetypes.PlatformType, index int, reg []byte) *teetypes.VerificationResult {
+	registers := make([][]byte, teetypes.MeasurementRegisterCount)
+	for i := range registers {
+		registers[i] = make([]byte, Size)
+	}
+	registers[index] = reg
+	return &teetypes.VerificationResult{
+		SignatureValid: true,
+		Platform:       p,
+		Claims: teetypes.Claims{PlatformData: map[string]any{
+			"measurement_registers": teetypes.MeasurementRegisters{EventCount: 1, Registers: registers},
+		}},
+	}
+}
+
+func TestForPlatform(t *testing.T) {
+	for _, tc := range []struct {
+		platform teetypes.PlatformType
+		want     Backend
+		errIs    error
+	}{
+		{teetypes.PlatformTDX, TDXRTMR3{}, nil},
+		{teetypes.PlatformAzTDX, TDXRTMR3{}, nil},
+		{teetypes.PlatformGcpTDX, TDXRTMR3{}, nil},
+		{teetypes.PlatformSNP, SNPHostData{}, nil},
+		{teetypes.PlatformGcpSNP, SNPHostData{}, nil},
+		{teetypes.PlatformAzSNP, nil, ErrNoRegister},
+		{"nonsense", nil, ErrUnknownPlatform},
+	} {
+		t.Run(string(tc.platform), func(t *testing.T) {
+			got, err := ForPlatform(tc.platform)
+			if !errors.Is(err, tc.errIs) || got != tc.want {
+				t.Fatalf("ForPlatform(%q) = %v, %v, want %v, %v", tc.platform, got, err, tc.want, tc.errIs)
+			}
+		})
+	}
+}
+
+func TestBackendCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		backend Backend
+		want    Capability
+		name    string
+	}{
+		{TDXRTMR3{}, Capability{Registers: 1}, "RTMR[3]"},
+		{SNPHostData{}, Capability{}, "HOSTDATA"},
+		{SNPKMR{Index: 7}, Capability{Registers: 16, EvidenceLog: true}, "KMR[7]"},
+	} {
+		if got := tc.backend.Capability(); got != tc.want {
+			t.Errorf("%v.Capability() = %+v, want %+v", tc.backend, got, tc.want)
+		}
+		if got := tc.backend.String(); got != tc.name {
+			t.Errorf("String() = %q, want %q", got, tc.name)
+		}
+	}
+}
+
+func TestBackendBindingRefusals(t *testing.T) {
+	seed := Seed(anchor)
+	hostData := HostData(anchor)
+	unsigned := kmrResult(teetypes.PlatformSNP, 0, seed[:])
+	unsigned.SignatureValid = false
+	for _, tc := range []struct {
+		name    string
+		backend Backend
+		result  *teetypes.VerificationResult
+		wantErr string
+		errIs   error
+	}{
+		{"rtmr3 of nothing", TDXRTMR3{}, nil, "no verification result", nil},
+		{"rtmr3 of an snp result", TDXRTMR3{}, snpResult(teetypes.PlatformSNP, hostData[:]), "not tdx", nil},
+		{"rtmr3 of an unknown tag", TDXRTMR3{}, tdxResult("nonsense", seed[:]), "", ErrUnknownPlatform},
+		{"hostdata of a tdx result", SNPHostData{}, tdxResult(teetypes.PlatformTDX, seed[:]), "not sev-snp", nil},
+		{"hostdata of az-snp", SNPHostData{}, snpResult(teetypes.PlatformAzSNP, hostData[:]), "paravisor", ErrNoRegister},
+		{"kmr unsigned", SNPKMR{}, unsigned, "valid signature", nil},
+		{"kmr of gcp-snp", SNPKMR{}, kmrResult(teetypes.PlatformGcpSNP, 0, seed[:]), "bare-metal", ErrNoRegister},
+		{"kmr of az-snp", SNPKMR{}, kmrResult(teetypes.PlatformAzSNP, 0, seed[:]), "bare-metal", ErrNoRegister},
+		{"kmr of tdx", SNPKMR{}, tdxResult(teetypes.PlatformTDX, seed[:]), "bare-metal", ErrNoRegister},
+		{"kmr without registers", SNPKMR{}, snpResult(teetypes.PlatformSNP, hostData[:]), "no measurement_registers", nil},
+		{"kmr index -1", SNPKMR{Index: -1}, kmrResult(teetypes.PlatformSNP, 0, seed[:]), "out of range", nil},
+		{"kmr index 16", SNPKMR{Index: 16}, kmrResult(teetypes.PlatformSNP, 0, seed[:]), "out of range", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.backend.Binding(tc.result)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || (tc.errIs != nil && !errors.Is(err, tc.errIs)) {
+				t.Fatalf("Binding() = %x, %v, want an error containing %q matching %v", got, err, tc.wantErr, tc.errIs)
+			}
+		})
+	}
+}
+
+func TestBackendExpectRefusals(t *testing.T) {
+	digests := []string{"sha256:" + strings.Repeat("ab", 32)}
+	for _, tc := range []struct {
+		name    string
+		backend Backend
+		anchor  []byte
+		extends []string
+		wantErr string
+	}{
+		{"rtmr3 empty anchor", TDXRTMR3{}, nil, nil, "anchor is empty"},
+		{"hostdata empty anchor", SNPHostData{}, []byte{}, nil, "anchor is empty"},
+		{"hostdata extends", SNPHostData{}, anchor, digests, ErrNoRegister.Error()},
+		{"kmr empty anchor", SNPKMR{Index: 2}, nil, digests, "anchor is empty"},
+		{"kmr index 16", SNPKMR{Index: 16}, anchor, nil, "out of range"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.backend.Expect(tc.anchor, tc.extends)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Expect() = %x, %v, want an error containing %q", got, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// A KMR register under the TDX convention folds exactly as RTMR[3] does, so
+// one journal list replays on both.
+func TestSNPKMRFollowsTheTDXConvention(t *testing.T) {
+	d := func(b string) string { return "sha256:" + strings.Repeat(b, 32) }
+	claimed := []string{d("01"), d("02"), d("03")}
+	tdx, err := TDXRTMR3{}.Expect(anchor, claimed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kmr, err := SNPKMR{Index: 5}.Expect(anchor, claimed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := FromDigestsSeeded(Seed(anchor), claimed)
+	if !bytes.Equal(kmr, tdx) || !bytes.Equal(kmr, want[:]) {
+		t.Fatalf("SNPKMR.Expect() = %x, want %x", kmr, want)
+	}
+
+	atTwo := FromDigestsSeeded(Seed(anchor), claimed[:2])
+	r := kmrResult(teetypes.PlatformSNP, 5, atTwo[:])
+	if err := VerifyBindingWith(SNPKMR{Index: 5}, r, anchor, claimed[:2]); err != nil {
+		t.Errorf("VerifyBindingWith(KMR[5]) = %v", err)
+	}
+	for _, tc := range []struct {
+		name    string
+		backend Backend
+		anchor  []byte
+		extends []string
+		wantErr string
+	}{
+		{"another register", SNPKMR{Index: 4}, anchor, claimed[:2], "KMR[4] carries"},
+		{"another anchor", SNPKMR{Index: 5}, []byte("other"), claimed[:2], "KMR[5] carries"},
+		{"the journal ahead of the register", SNPKMR{Index: 5}, anchor, claimed, "KMR[5] carries"},
+		{"hostdata of the same result", SNPHostData{}, anchor, nil, "HOSTDATA claim is 0 bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := VerifyBindingWith(tc.backend, r, tc.anchor, tc.extends); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("VerifyBindingWith() = %v, want an error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+
+	if k, err := MatchBindingPrefixWith(SNPKMR{Index: 5}, r, anchor, claimed); err != nil || k != 2 {
+		t.Errorf("MatchBindingPrefixWith(KMR[5]) = %d, %v, want 2", k, err)
+	}
+	if k, err := MatchBindingPrefixWith(SNPKMR{Index: 5}, r, anchor, []string{claimed[1]}); err == nil {
+		t.Errorf("MatchBindingPrefixWith(wrong list) = %d, nil, want an error", k)
+	}
+}
+
+// SNPKMR reads the registers the SEV-SNP verifier replayed from a real
+// provider kernel's report and log.
+func TestSNPKMRReadsAVerifiedReport(t *testing.T) {
+	read := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join("..", "attestation", "snp", "testdata", "kmr", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	report, log := read("kmr-full-report.bin"), read("kmr-full-event-log.bin")
+	registers := make([][]byte, teetypes.MeasurementRegisterCount)
+	for i := range registers {
+		registers[i] = make([]byte, Size)
+	}
+	for at := 0; at < len(log); at += 1 + Size {
+		reg := Extend([Size]byte(registers[log[at]]), [Size]byte(log[at+1:at+1+Size]))
+		registers[log[at]] = reg[:]
+	}
+	rp, err := abi.ReportToProto(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := snp.SnpEvidence{
+		AttestationReport: base64.StdEncoding.EncodeToString(report),
+		CertChain:         &snp.SnpCertChain{Vcek: base64.StdEncoding.EncodeToString(read("kmr-vcek.der"))},
+		EventLog:          base64.StdEncoding.EncodeToString(log),
+	}
+	params := teetypes.VerifyParams{
+		ExpectedReportData:           read("kmr-full-caller-data.bin"),
+		ExpectedLaunchDigest:         rp.GetMeasurement(),
+		ExpectedMeasurementRegisters: registers,
+	}
+	res, err := snp.VerifyEvidence(ev, params, snp.Options{Now: time.Unix(1_792_454_400, 0)})
+	if err != nil {
+		t.Fatalf("snp.VerifyEvidence: %v", err)
+	}
+	for _, i := range []int{0, 15} {
+		if got, err := (SNPKMR{Index: i}).Binding(res); err != nil || !bytes.Equal(got, registers[i]) {
+			t.Errorf("SNPKMR{%d}.Binding() = %x, %v, want %x", i, got, err, registers[i])
+		}
+	}
+}
