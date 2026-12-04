@@ -5,7 +5,7 @@ go 1.26.10
 require (
 	cloud.google.com/go/compute/metadata v0.10.0
 	github.com/google/gce-tcb-verifier v0.3.1
-	github.com/google/go-sev-guest v0.15.0
+	github.com/google/go-sev-guest v0.15.1-0.20261203212705-e915e9fc05ff
 	github.com/google/go-tdx-guest v0.3.2-0.20261003001058-b0a2dd8100a0
 	github.com/google/go-tpm v0.9.8
 	github.com/google/go-tpm-tools v0.4.10

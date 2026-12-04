@@ -88,17 +88,10 @@ func TestVerifyReport_JudgesCertificatesAtNow(t *testing.T) {
 
 // TestExtractClaims_CommittedAndLaunchTCB reads each TCB from its own field.
 func TestExtractClaims_CommittedAndLaunchTCB(t *testing.T) {
-	compose := func(parts kds.TCBParts) uint64 {
-		version, err := kds.ComposeTCBParts(parts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return uint64(version)
-	}
 	report := &spb.Report{
-		ReportedTcb:  compose(kds.TCBParts{BlSpl: 1, TeeSpl: 2, SnpSpl: 3, UcodeSpl: 4}),
-		CommittedTcb: compose(kds.TCBParts{BlSpl: 5, TeeSpl: 6, SnpSpl: 7, UcodeSpl: 8}),
-		LaunchTcb:    compose(kds.TCBParts{BlSpl: 9, TeeSpl: 10, SnpSpl: 11, UcodeSpl: 12}),
+		ReportedTcb:  kds.TCBVersionV0{BlSpl: 1, TeeSpl: 2, SnpSpl: 3, UcodeSpl: 4}.Uint64(),
+		CommittedTcb: kds.TCBVersionV0{BlSpl: 5, TeeSpl: 6, SnpSpl: 7, UcodeSpl: 8}.Uint64(),
+		LaunchTcb:    kds.TCBVersionV0{BlSpl: 9, TeeSpl: 10, SnpSpl: 11, UcodeSpl: 12}.Uint64(),
 	}
 	platformData := extractClaims(report).PlatformData
 	if got, want := platformData["committed_tcb"], (teetypes.SnpTcb{Bootloader: 5, Tee: 6, Snp: 7, Microcode: 8}); got != want {
@@ -182,7 +175,7 @@ func TestVerifyReportContext_FetchesZen4cVCEKFromGenoa(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	url := kds.VCEKCertURL("Genoa", rp.GetChipId(), kds.TCBVersion(rp.GetReportedTcb()))
+	url := kds.VCEKCertURL("Genoa", rp.GetChipId(), kds.DecomposeTCBVersionV0(rp.GetReportedTcb()))
 	getter := test.SimpleGetter(map[string][]byte{url: vcek})
 
 	res, err := VerifyReportContext(context.Background(), report, nil, teetypes.VerifyParams{},
@@ -341,7 +334,7 @@ func TestValidateOptions(t *testing.T) {
 		if opts.VMPL == nil || *opts.VMPL != 0 {
 			t.Errorf("VMPL = %v, want 0", opts.VMPL)
 		}
-		if !opts.GuestPolicy.SMT || !opts.GuestPolicy.MigrateMA || opts.GuestPolicy.Debug {
+		if !opts.GuestPolicy.SMT || opts.GuestPolicy.MigrateMA || opts.GuestPolicy.Debug {
 			t.Errorf("unexpected default guest policy: %+v", opts.GuestPolicy)
 		}
 		if opts.ReportData != nil || opts.HostData != nil {
@@ -378,9 +371,9 @@ func TestValidateOptions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := kds.TCBParts{BlSpl: 1, TeeSpl: 2, SnpSpl: 3, UcodeSpl: 4}
-		if opts.MinimumTCB != want {
-			t.Errorf("MinimumTCB = %+v, want %+v", opts.MinimumTCB, want)
+		want := kds.TCBVersionV0{BlSpl: 1, TeeSpl: 2, SnpSpl: 3, UcodeSpl: 4}
+		if opts.MinimumTCB != want || opts.MinimumLaunchTCB != want {
+			t.Errorf("MinimumTCB, MinimumLaunchTCB = %v, %v, want %v for both", opts.MinimumTCB, opts.MinimumLaunchTCB, want)
 		}
 	})
 
@@ -390,7 +383,7 @@ func TestValidateOptions(t *testing.T) {
 			MinTCB: &teetypes.SnpTcb{Bootloader: 1, Tee: 2, Snp: 3, Microcode: 4, FMC: &fmc},
 		})
 		if err == nil {
-			t.Fatal("an FMC floor is not enforceable with go-sev-guest and must be rejected, " +
+			t.Fatal("an FMC floor can never be met by a verifiable report and must be rejected, " +
 				"otherwise the caller believes it pinned a floor it did not get")
 		}
 	})
@@ -483,7 +476,7 @@ func TestVerifyEvidenceContext_MissingVCEK(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	url := kds.VCEKCertURL("Genoa", rp.GetChipId(), kds.TCBVersion(rp.GetReportedTcb()))
+	url := kds.VCEKCertURL("Genoa", rp.GetChipId(), kds.DecomposeTCBVersionV0(rp.GetReportedTcb()))
 
 	for _, tc := range []struct {
 		name string

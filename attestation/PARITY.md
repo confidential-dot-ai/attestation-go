@@ -33,7 +33,7 @@ toward the reference.
 | **PCR[8] init-data spoof.** `CheckInitData` requires index 8 to be inside the quote's signed `pcrSelect` before trusting `pcrs[8]`. attestation-rs's `check_init_data` (`tpm_common.rs:650`) takes no quote message and indexes `tpm_pcrs[8]` unconditionally; since `verify_tpm_pcrs` only hashes *selected* PCRs, an unselected `pcrs[8]` is uncovered by the AK signature. Reachable in Rust natively **and** via the WASM entrypoints. | az-snp, az-tdx | Fixed in Go (#16). **Open in attestation-rs — reported upstream.** |
 | **Expected-measurement mismatch is fatal.** Go pushes `ExpectedLaunchDigest` / `ExpectedRTMRs` into the upstream validator, so a mismatch is an error. Rust `main` records `Some(false)` and still returns `Ok` with `signature_valid: true` — a launch-measurement pin is advisory unless the caller inspects a nullable bool. | all | Go fail-closed. Rust's unmerged `fix/expected-refs-hard-fail` adopts Go's semantics. |
 | **TDX TCB status.** go-tdx-guest hard-requires `UpToDate`. Rust accepts any non-`Revoked` status (`tdx/verify.rs:400`) and defers to the caller — and no in-tree Rust caller checks it. | tdx, az-tdx | Go fail-closed, Rust fail-open. Only bites when collateral is fetched. |
-| **SNP TCB relationships.** Even with `PermitProvisionalFirmware: true`, go-sev-guest still enforces `committed ≤ current`, committed build/API ≤ current and cert TCB == reported TCB, which Rust does not check. Rust's `min_tcb` floors the reported, committed and launch TCB; Go's `MinTCB` floors the reported TCB only, and its claims carry `committed_tcb` and `launch_tcb` for a caller to floor. | snp, az-snp | Go stronger on the relationships, weaker on the floor. Note #14 relaxed Go *toward* Rust here; do not relax further. |
+| **SNP TCB relationships.** Even with `PermitProvisionalFirmware: true`, go-sev-guest still enforces `committed ≤ current`, committed build/API ≤ current and cert TCB == reported TCB, which Rust does not check. Both `min_tcb` and Go's `MinTCB` floor the reported, committed and launch TCB. | snp, az-snp | Go stronger on the relationships, at parity on the floor. Note #14 relaxed Go *toward* Rust here; do not relax further. |
 | **XFAM / TD_ATTRIBUTES reserved bits.** go-tdx-guest enforces the fixed-0/fixed-1 masks on every quote. Rust only surfaces these fields in claims. | tdx, az-tdx | Go stronger (defence in depth; the TDX module also enforces them). |
 
 ## Fixed in Go
@@ -45,8 +45,10 @@ toward the reference.
 | No way to pin the launch measurement / RTMRs | snp, tdx, az-snp, az-tdx | `VerifyParams` gains `ExpectedLaunchDigest` (→ SNP `MEASUREMENT` / TDX `MR_TD`) and `ExpectedRTMRs`; mismatches are errors. |
 | Init-data could be spoofed via an unselected PCR[8] | az-snp, az-tdx | `CheckInitData` re-derives the signed selection from the quote message and requires PCR 8 to be present. |
 | **CCEL eventlog → RTMR replay** (was "not yet ported") | tdx | `tdx/ccel.go` parses the TCG2 event log and replays it into RTMR[0-3]. `VerifyEvidence` enforces RTMR[0-2] and reports RTMR[3]. |
-| **`MinTCB.FMC` was silently dropped** | snp, az-snp | A caller-supplied FMC floor is now an explicit error instead of being ignored, so nobody believes they pinned a floor they did not get. |
+| **`MinTCB.FMC` was silently dropped** | snp, az-snp | A caller-supplied FMC floor is now an explicit error instead of being ignored, so nobody believes they pinned a floor they did not get. Rust also fails an FMC floor against a report without FMC, and every report Go verifies lacks one. |
 | **SNP kernel measurement registers were not verified** | snp | `VerifyParams.ExpectedMeasurementRegisters` replays the evidence's `event_log` and checks `REPORT_DATA = H \|\| C` against the 64-byte `ExpectedReportData`, with Rust's strict mode (launch digest pinned, VMPL 0) and the same fixtures. A mismatch is an error rather than `passed() == false`; az-snp, gcp-snp and TDX refuse the mode. Claims carry `measurement_registers` in Rust's JSON shape. `snp.ReplayEventLog` is Rust's `replay` over the evidence: the registers the log claims at the report's event count, unverified until pinned. |
+| **Migration agent permitted** | snp, az-snp | The guest policy no longer allows `MIGRATE_MA`, matching Rust. |
+| **`MinTCB` floored the reported TCB only** | snp, az-snp | It also floors the committed and launch TCB, matching Rust. |
 | **No per-field size caps on direct calls** | tdx, az-snp, az-tdx | `teetypes.CheckFieldSize` (1 MiB, mirroring Rust's `MAX_EVIDENCE_FIELD_SIZE`) bounds `hcl_report`, `vcek`/`td_quote`/`quote`, `cc_eventlog`, and the vTPM quote fields. |
 
 ### CCEL replay semantics
@@ -80,13 +82,16 @@ logic) and were intentionally **not** faked:
   `verifyCRL` explicitly declines to check VCEK serials (`VcekNotRevokedContext`
   discards its certificate argument); Rust checks the VCEK serial against the
   CRL. A revoked VCEK is accepted by Go even with `CheckRevocations: true`.
-- **Turin is not verifiable in Go at all.** `go-sev-guest`'s OID table has no
-  entry for the FMC extension `1.3.6.1.4.1.3704.1.3.9`, so a Turin VCEK fails
+- **Turin is not verifiable in Go at all.** go-sev-guest `main` bundles the
+  Turin roots and has `kds.TCBVersionV1`, but its OID table still has no entry
+  for the FMC extension `1.3.6.1.4.1.3704.1.3.9`, so a Turin VCEK fails
   certificate parsing before any crypto runs; it also requires a 64-byte HWID,
-  while Turin uses a short (8-byte) CHIP_ID. Rust supports Turin fully
-  (bundled Turin ARK/ASK/ASVK, FMC parsing, short HW_ID). This subsumes the
-  `MinTCB.FMC` gap — the floor is unenforceable *and* the platform is
-  unreachable.
+  while Turin uses a short (8-byte) CHIP_ID, and `validate` reads every report
+  TCB in the Milan/Genoa layout. `VerifyReport` refuses a Turin CPUID up front.
+  Its bundled Turin roots match Rust's (`snp/testdata/turin`); no Turin
+  report has been verified in Go.
+  Rust supports Turin fully (bundled Turin ARK/ASK/ASVK, FMC parsing, short
+  HW_ID). This subsumes the `MinTCB.FMC` gap.
 - **TDX TCB status is not surfaced.** `go-tdx-guest`'s `TdxQuote` returns only
   `error`, so `TCBStatus` / `DcapVerificationStatus` stays unset even though the
   underlying check is stricter than Rust's (see "Where Go is ahead").
@@ -112,8 +117,8 @@ logic) and were intentionally **not** faked:
   1 MiB per-field cap that Go now mirrors).
 - **SNP evaluation time.** `snp.Options.Now`, like `tdx.Options.Now`, pins the
   time the VCEK chain is judged at; Rust's `Context::at` also judges CRL
-  validity at that time. With `CheckRevocations`, Go reuses a held CRL until
-  `Now` passes its NextUpdate and never judges a fetched CRL's validity window.
+  validity at that time. With `CheckRevocations`, Go fetches the CRL on every
+  call and never judges its validity window.
 - **`ExpectedRTMRs` ergonomics.** Go accepts a slice shorter than 4 and treats
   the tail as unspecified, so passing 2 entries intending RTMR[2],RTMR[3]
   silently pins RTMR[0],RTMR[1]. Rust's flattened per-RTMR fields avoid the
@@ -137,10 +142,12 @@ materially weaker than both `snp.go`/`tdx.go` and the Rust reference:
   accepted (the envelope path pins VMPL 0). Rust hard-rejects `vmpl != 0` on
   every path.
 - `verify_tdx.go:17` passes empty validation options — **no debug gating**.
-- Both run with zero-value verification options: KDS cert fetching on, no
-  revocation checks.
+- `verify_sev.go:13` still permits a **migration agent** (`MigrateMA: true`),
+  which the envelope path and Rust refuse.
+- Both run with zero-value verification options and no revocation checks.
+  The SNP side has no `Getter`, so a missing VCEK is an error, not a KDS fetch.
 
 **This path is reachable**: `attestation.VerifyAttestation` is exported and
 re-exported as a C FFI symbol in `cmd/ffi/main.go`. It should either be hardened
-(pin VMPL 0, gate debug, disable cert fetching) or removed if no consumer
+(pin VMPL 0, gate debug) or removed if no consumer
 remains.

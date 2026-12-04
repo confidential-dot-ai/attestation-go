@@ -73,8 +73,9 @@ type SnpCertChain struct {
 
 // Options tunes hardware verification.
 type Options struct {
-	// CheckRevocations fetches AMD CRLs and checks the VCEK/ASK for revocation.
-	// Requires network (Getter). Off by default → offline verification.
+	// CheckRevocations fetches the AMD CRL through Getter and checks the ASK
+	// for revocation. Without a Getter, verification fails with
+	// go-sev-guest's verify.ErrNoGetter. Off by default → offline verification.
 	CheckRevocations bool
 	// Getter fetches collateral: the VCEK for a bare report (see fetchVCEK) and
 	// CRLs. Defaults to none → fully offline, VCEK must be supplied inline.
@@ -82,9 +83,8 @@ type Options struct {
 	Getter trust.HTTPSGetter
 	// Now is the time the ARK→ASK→VCEK (or VLEK) chain's validity is judged
 	// at. Zero → time.Now(). Pin it to verify a captured report against
-	// collateral prepared at that time. With CheckRevocations, go-sev-guest
-	// reuses a held CRL until Now passes its NextUpdate and does not judge a
-	// fetched CRL's validity at Now.
+	// collateral prepared at that time. With CheckRevocations, the CRL is
+	// fetched on every call and its validity window is not judged at Now.
 	Now time.Time
 }
 
@@ -185,6 +185,11 @@ func verifyReport(ctx context.Context, reportBytes, vcekDER []byte, eventLog str
 	if v := report.GetVersion(); v < minVersion || v > MaxReportVersion {
 		return nil, fmt.Errorf("snp: unsupported report version %d (want %d..%d)", v, minVersion, MaxReportVersion)
 	}
+	if abi.SevProductFromCpuid1Eax(report.GetCpuid1EaxFms()).GetName() == spb.SevProduct_SEV_PRODUCT_TURIN {
+		// go-sev-guest rejects a Turin VCEK's FMC SPL extension and 8-byte
+		// HWID, and validates every TCB in the Milan/Genoa layout.
+		return nil, fmt.Errorf("snp: Turin reports are not verifiable: go-sev-guest cannot parse Turin VCEKs")
+	}
 
 	// Route the supplied endorsement cert (cert_chain.vcek) to the field that
 	// matches how the report was signed: VCEK (per-chip) or VLEK (per-CSP,
@@ -216,26 +221,27 @@ func verifyReport(ctx context.Context, reportBytes, vcekDER []byte, eventLog str
 
 	// Hardware verification: report signature + ARK→ASK→VCEK (or ARK→ASVK→VLEK)
 	// chain + VEK TCB OID cross-validation, against go-sev-guest's bundled AMD
-	// roots. The product (Milan/Genoa/Turin) selects which embedded roots to use;
+	// roots. The product (Milan/Genoa) selects which embedded roots to use;
 	// we resolve it from the report. Chain verification is always offline
 	// (DisableCertFetching): go-sev-guest's own KDS path derives the product line
 	// from CPUID alone and hangs on parts it cannot classify (Zen4c → "Unknown"
 	// URLs); the VCEK is already in hand (inline or fetchVCEK) and ASK/ARK come
 	// from bundled roots. The Getter is kept for CRL fetching only.
-	verifyOpts := sv.DefaultOptions()
-	if !opts.Now.IsZero() {
-		verifyOpts.Now = opts.Now
+	// Built field by field: sv.DefaultOptions installs a network getter.
+	verifyOpts := &sv.Options{
+		CheckRevocations:    opts.CheckRevocations,
+		DisableCertFetching: true,
+		Getter:              opts.Getter,
+		Now:                 opts.Now,
 	}
-	verifyOpts.CheckRevocations = opts.CheckRevocations
+	if verifyOpts.Now.IsZero() {
+		verifyOpts.Now = time.Now()
+	}
 	// v2 reports (az-snp) carry no CPUID: leave Product nil (no constraint) so
 	// go-sev-guest derives the line from the V[CL]EK cert and still anchors to
 	// its bundled AMD roots; a forced UNKNOWN product fails its cert check.
 	if fms := report.GetCpuid1EaxFms(); fms != 0 {
 		verifyOpts.Product = abi.SevProductFromCpuid1Eax(fms)
-	}
-	verifyOpts.DisableCertFetching = true
-	if opts.Getter != nil {
-		verifyOpts.Getter = opts.Getter
 	}
 	// go-sev-guest selects its bundled AMD roots by the product line it derives
 	// from the report's CPUID. For parts its table doesn't know — notably Zen4c
@@ -256,20 +262,14 @@ func verifyReport(ctx context.Context, reportBytes, vcekDER []byte, eventLog str
 		return nil, fmt.Errorf("snp: hardware verification failed: %w", err)
 	}
 
-	// Field/policy validation: VMPL==0, debug policy, report_data, host_data,
-	// minimum TCB. Maps teetypes.VerifyParams onto validate.Options.
 	// In measurement register mode REPORT_DATA is the kernel's commitment, and
 	// checkMeasurementRegisters binds the caller's bytes inside it.
 	validateParams := params
 	if params.ExpectedMeasurementRegisters != nil {
 		validateParams.ExpectedReportData = nil
 	}
-	vOpts, err := validateOptions(validateParams)
-	if err != nil {
+	if err := validateAttestation(attestation, validateParams); err != nil {
 		return nil, err
-	}
-	if err := validate.SnpAttestation(attestation, vOpts); err != nil {
-		return nil, fmt.Errorf("snp: policy validation failed: %w", err)
 	}
 
 	res := &teetypes.VerificationResult{
@@ -298,17 +298,36 @@ func verifyReport(ctx context.Context, reportBytes, vcekDER []byte, eventLog str
 	return res, nil
 }
 
+// validateAttestation checks the report's fields against params: go-sev-guest's
+// validation (VMPL, guest policy, report_data, host_data, measurement, TCB
+// relations and the reported and launch TCB floors), then the committed TCB
+// floor, which validate.Options cannot express. attestation-rs floors all three.
+func validateAttestation(attestation *spb.Attestation, params teetypes.VerifyParams) error {
+	vOpts, err := validateOptions(params)
+	if err != nil {
+		return err
+	}
+	if err := validate.SnpAttestation(attestation, vOpts); err != nil {
+		return fmt.Errorf("snp: policy validation failed: %w", err)
+	}
+	if floor := vOpts.MinimumTCB; floor != nil {
+		committed := kds.DecomposeTCBVersionV0(attestation.GetReport().GetCommittedTcb())
+		if !floor.LE(committed) {
+			return fmt.Errorf("snp: policy validation failed: the report's COMMITTED_TCB %s is below the policy minimum TCB %s in at least one component", committed, floor)
+		}
+	}
+	return nil
+}
+
 // validateOptions maps VerifyParams onto go-sev-guest validate.Options. The
-// guest policy is the most-permissive maximum except Debug, which is gated by
-// AllowDebug; VMPL is pinned to 0 (matching attestation-rs).
+// guest policy allows SMT, gates Debug on AllowDebug and refuses a migration
+// agent; VMPL is pinned to 0. All three match attestation-rs.
 func validateOptions(params teetypes.VerifyParams) (*validate.Options, error) {
 	vmpl0 := 0
 	opts := &validate.Options{
 		GuestPolicy: abi.SnpPolicy{
-			SMT:          true,
-			MigrateMA:    true,
-			Debug:        params.AllowDebug,
-			SingleSocket: false,
+			SMT:   true,
+			Debug: params.AllowDebug,
 		},
 		// Match attestation-rs, which has no committed==current requirement:
 		// hosts routinely run not-yet-committed firmware (committed < current).
@@ -335,23 +354,20 @@ func validateOptions(params teetypes.VerifyParams) (*validate.Options, error) {
 		opts.Measurement = d
 	}
 	if t := params.MinTCB; t != nil {
-		// The FMC (Turin) TCB component cannot be enforced: go-sev-guest v0.15.0's
-		// kds.TCBParts has no FMC field, so a caller-supplied MinTCB.FMC floor
-		// cannot be mapped onto validate.MinimumTCB. attestation-rs does enforce
-		// it. Reject rather than silently ignore — a caller that believes it set a
-		// floor and got none is the fail-open outcome. (Moot in practice today:
-		// go-sev-guest cannot parse a Turin VCEK's FMC extension, so Turin reports
-		// fail earlier in the chain regardless. See PARITY.md.)
+		// Only Turin reports carry an FMC SPL, and Turin is not verifiable, so
+		// an FMC floor is never met. attestation-rs likewise fails a floor
+		// naming FMC against a report without one.
 		if t.FMC != nil {
-			return nil, fmt.Errorf("snp: MinTCB.FMC is not enforceable with go-sev-guest v0.15.0 " +
-				"(no FMC field in kds.TCBParts); unset it or pin the TCB via the other components")
+			return nil, fmt.Errorf("snp: MinTCB.FMC floors the Turin FMC SPL, which Milan and Genoa reports do not carry")
 		}
-		opts.MinimumTCB = kds.TCBParts{
+		floor := kds.TCBVersionV0{
 			BlSpl:    t.Bootloader,
 			TeeSpl:   t.Tee,
 			SnpSpl:   t.Snp,
 			UcodeSpl: t.Microcode,
 		}
+		opts.MinimumTCB = floor
+		opts.MinimumLaunchTCB = floor
 	}
 	return opts, nil
 }
@@ -393,7 +409,7 @@ func fetchVCEK(ctx context.Context, report *spb.Report, getter trust.HTTPSGetter
 	if len(bytes.Trim(report.GetChipId(), "\x00")) == 0 {
 		return nil, fmt.Errorf("snp: report has an all-zero CHIP_ID (MaskChipKey?); cannot derive its KDS VCEK URL (supply the VCEK inline)")
 	}
-	url := kds.VCEKCertURL(productLine, report.GetChipId(), kds.TCBVersion(report.GetReportedTcb()))
+	url := kds.VCEKCertURL(productLine, report.GetChipId(), kds.DecomposeTCBVersionV0(report.GetReportedTcb()))
 	der, err := trust.GetWith(ctx, getter, url)
 	if err != nil {
 		return nil, fmt.Errorf("%w: GET %s: %w", ErrCollateralUnavailable, url, err)
@@ -443,7 +459,7 @@ func vcekProductRoots(report *spb.Report, vcekDER []byte) (map[string][]*trust.A
 func extractClaims(report *spb.Report) teetypes.Claims {
 	policy, _ := abi.ParseSnpPolicy(report.GetPolicy())
 	plat, _ := abi.ParseSnpPlatformInfo(report.GetPlatformInfo())
-	tcb := kds.DecomposeTCBVersion(kds.TCBVersion(report.GetReportedTcb()))
+	tcb := kds.DecomposeTCBVersionV0(report.GetReportedTcb())
 
 	platformData := map[string]any{
 		"policy": map[string]any{
@@ -491,7 +507,7 @@ func extractClaims(report *spb.Report) teetypes.Claims {
 
 // snpTCB is a Milan or Genoa TCB_VERSION's components.
 func snpTCB(version uint64) teetypes.SnpTcb {
-	parts := kds.DecomposeTCBVersion(kds.TCBVersion(version))
+	parts := kds.DecomposeTCBVersionV0(version)
 	return teetypes.SnpTcb{
 		Bootloader: parts.BlSpl,
 		Tee:        parts.TeeSpl,

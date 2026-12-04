@@ -163,7 +163,7 @@ func TestVerifyWithOptionsContext_SNPKDSFallback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			url := kds.VCEKCertURL("Genoa", rp.GetChipId(), kds.TCBVersion(rp.GetReportedTcb()))
+			url := kds.VCEKCertURL("Genoa", rp.GetChipId(), kds.DecomposeTCBVersionV0(rp.GetReportedTcb()))
 			opts := Options{SNP: snp.Options{Getter: test.SimpleGetter(map[string][]byte{url: vcek})}}
 
 			res, err := VerifyWithOptionsContext(context.Background(), env, teetypes.VerifyParams{}, opts)
