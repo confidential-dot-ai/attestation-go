@@ -87,6 +87,8 @@ logic) and were intentionally **not** faked:
   certificate parsing before any crypto runs; it also requires a 64-byte HWID,
   while Turin uses a short (8-byte) CHIP_ID, and `validate` reads every report
   TCB in the Milan/Genoa layout. `VerifyReport` refuses a Turin CPUID up front.
+  Its bundled Turin roots match Rust's (`snp/testdata/turin`); no Turin
+  report has been verified in Go.
   Rust supports Turin fully (bundled Turin ARK/ASK/ASVK, FMC parsing, short
   HW_ID). This subsumes the `MinTCB.FMC` gap.
 - **TDX TCB status is not surfaced.** `go-tdx-guest`'s `TdxQuote` returns only
