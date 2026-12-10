@@ -62,9 +62,9 @@ func TestBackendCapabilities(t *testing.T) {
 		want    Capability
 		name    string
 	}{
-		{TDXRTMR3{}, Capability{Registers: 1}, "RTMR[3]"},
-		{SNPHostData{}, Capability{}, "HOSTDATA"},
-		{SNPKMR{Index: 7}, Capability{Registers: 16, EvidenceLog: true}, "KMR[7]"},
+		{TDXRTMR3{}, Capability{Registers: 1, Holder: HolderPlatform}, "RTMR[3]"},
+		{SNPHostData{}, Capability{Holder: HolderLaunch}, "HOSTDATA"},
+		{SNPKMR{Index: 7}, Capability{Registers: 16, EvidenceLog: true, Holder: HolderGuestKernel}, "KMR[7]"},
 	} {
 		if got := tc.backend.Capability(); got != tc.want {
 			t.Errorf("%v.Capability() = %+v, want %+v", tc.backend, got, tc.want)
@@ -198,6 +198,27 @@ func (narrowRegister) Binding(*teetypes.VerificationResult) ([]byte, error) {
 }
 func (narrowRegister) Expect([]byte, []string) ([]byte, error) {
 	return bytes.Repeat([]byte{1}, 32), nil
+}
+
+func TestHolder(t *testing.T) {
+	for _, tc := range []struct {
+		holder Holder
+		want   string
+	}{
+		{HolderLaunch, "launch"},
+		{HolderPlatform, "platform"},
+		{HolderGuestKernel, "guest kernel"},
+		{0, "unspecified"},
+		{HolderGuestKernel + 1, "unspecified"},
+	} {
+		if got := tc.holder.String(); got != tc.want {
+			t.Errorf("Holder(%d).String() = %q, want %q", int(tc.holder), got, tc.want)
+		}
+	}
+	// A caller's backend that sets no holder must not pass for RTMR[3].
+	if h := (narrowRegister{}).Capability().Holder; h == HolderPlatform {
+		t.Errorf("narrowRegister{}.Capability().Holder = %v, want not %v", h, HolderPlatform)
+	}
 }
 
 func TestMatchBindingPrefixWithRefusesANarrowRegister(t *testing.T) {

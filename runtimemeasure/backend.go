@@ -17,6 +17,41 @@ type Capability struct {
 	// EvidenceLog is true when the evidence carries a log of every extend,
 	// which the verifier replays before [Backend.Binding] can read a result.
 	EvidenceLog bool
+	// Holder is who holds the binding and so whether it can be reset. Select
+	// on it, not on Registers, when history must survive a guest-kernel
+	// compromise.
+	Holder Holder
+}
+
+// Holder is who holds a backend's binding, and so what an attacker must
+// compromise to reset it. The zero value is none of the named holders, so a [Backend] that sets
+// nothing never reads as [HolderPlatform].
+type Holder int
+
+const (
+	// HolderLaunch: the value is fixed at launch and nothing extends it.
+	HolderLaunch Holder = iota + 1
+	// HolderPlatform: the TEE platform holds the register outside the guest,
+	// which can only extend it, so its history survives a guest-kernel
+	// compromise.
+	HolderPlatform
+	// HolderGuestKernel: the guest kernel holds the register, so its history
+	// holds only while that kernel is uncompromised.
+	HolderGuestKernel
+)
+
+// String returns "launch", "platform" or "guest kernel", and "unspecified"
+// for any other value.
+func (h Holder) String() string {
+	switch h {
+	case HolderLaunch:
+		return "launch"
+	case HolderPlatform:
+		return "platform"
+	case HolderGuestKernel:
+		return "guest kernel"
+	}
+	return "unspecified"
 }
 
 // Backend is one way a guest commits its anchor and workloads where a remote
@@ -66,8 +101,11 @@ func forPlatform(p teetypes.PlatformType) (launchFileBackend, error) {
 // per workload with [Event].
 type TDXRTMR3 struct{}
 
-// Capability reports one extendable register and no evidence log.
-func (TDXRTMR3) Capability() Capability { return Capability{Registers: 1} }
+// Capability reports one extendable register, held by the TDX module, and no
+// evidence log.
+func (TDXRTMR3) Capability() Capability {
+	return Capability{Registers: 1, Holder: HolderPlatform}
+}
 
 // String names the register.
 func (TDXRTMR3) String() string { return "RTMR[3]" }
@@ -98,8 +136,8 @@ func (TDXRTMR3) fromDigest(digest []byte, extends []string) ([]byte, error) {
 // committed by the launcher and never extended.
 type SNPHostData struct{}
 
-// Capability reports no extendable register.
-func (SNPHostData) Capability() Capability { return Capability{} }
+// Capability reports no extendable register: HOSTDATA is fixed at launch.
+func (SNPHostData) Capability() Capability { return Capability{Holder: HolderLaunch} }
 
 // String names the field.
 func (SNPHostData) String() string { return "HOSTDATA" }
@@ -142,7 +180,12 @@ func (SNPHostData) fromDigest(digest []byte, extends []string) ([]byte, error) {
 // used with the TDX convention: the guest seeds register Index with
 // SHA384(anchor), as [Seed] does, then extends one [Event] per workload.
 // [ForPlatform] never picks it, so the caller names the register; the zero
-// value is register 0, not a mirror of RTMR[3].
+// value is register 0.
+//
+// The guest kernel holds these registers ([HolderGuestKernel]): code running
+// in it can reset them and rewrite the log, and still get genuine reports.
+// Their history holds only while the guest kernel of the pinned image is
+// uncompromised, so a KMR binding is not equivalent to RTMR[3].
 //
 // Binding reads registers the SEV-SNP verifier replayed from the evidence's
 // event log, so the result must come from verifying with
@@ -154,9 +197,10 @@ type SNPKMR struct {
 	Index int
 }
 
-// Capability reports 16 registers and an evidence log.
+// Capability reports 16 registers held by the guest kernel and an evidence
+// log.
 func (SNPKMR) Capability() Capability {
-	return Capability{Registers: teetypes.MeasurementRegisterCount, EvidenceLog: true}
+	return Capability{Registers: teetypes.MeasurementRegisterCount, EvidenceLog: true, Holder: HolderGuestKernel}
 }
 
 // String names the register.
