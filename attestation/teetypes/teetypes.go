@@ -97,7 +97,9 @@ type VerifyParams struct {
 	// ExpectedLaunchDigest must be an image whose kernel provides the
 	// registers: on any other image guest root chooses REPORT_DATA and can
 	// forge every register. A debug guest, or a host on firmware below a sound
-	// MinTCB, can forge them too.
+	// MinTCB, can forge them too. Even on that image the guest kernel holds the
+	// registers, so their history holds only while that kernel is
+	// uncompromised; they are not equivalent to TDX RTMR[3].
 	ExpectedMeasurementRegisters [][]byte
 	// ExpectedPCRs, if set, pins vTPM PCR values (SHA-256, 32 bytes) by index
 	// 0..PCRCount-1. A pin on a PCR outside the quote's signed selection is

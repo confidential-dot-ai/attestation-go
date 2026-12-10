@@ -46,7 +46,7 @@ toward the reference.
 | Init-data could be spoofed via an unselected PCR[8] | az-snp, az-tdx | `CheckInitData` re-derives the signed selection from the quote message and requires PCR 8 to be present. |
 | **CCEL eventlog → RTMR replay** (was "not yet ported") | tdx | `tdx/ccel.go` parses the TCG2 event log and replays it into RTMR[0-3]. `VerifyEvidence` enforces RTMR[0-2] and reports RTMR[3]. |
 | **`MinTCB.FMC` was silently dropped** | snp, az-snp | A caller-supplied FMC floor is now an explicit error instead of being ignored, so nobody believes they pinned a floor they did not get. |
-| **SNP kernel measurement registers were not verified** | snp | `VerifyParams.ExpectedMeasurementRegisters` replays the evidence's `event_log` and checks `REPORT_DATA = H \|\| C` against the 64-byte `ExpectedReportData`, with Rust's strict mode (launch digest pinned, VMPL 0) and the same fixtures. A mismatch is an error rather than `passed() == false`; az-snp, gcp-snp and TDX refuse the mode. Claims carry `measurement_registers` in Rust's JSON shape. `snp.ReplayEventLog` is Rust's `replay` over the evidence: the registers the log claims at the report's event count, unverified until pinned. |
+| **SNP kernel measurement registers were not verified** | snp | `VerifyParams.ExpectedMeasurementRegisters` replays the evidence's `event_log` and checks `REPORT_DATA = H \|\| C` against the 64-byte `ExpectedReportData`, with Rust's strict mode (launch digest pinned, VMPL 0) and the same fixtures. A mismatch is an error rather than `passed() == false`; az-snp, gcp-snp and TDX refuse the mode. Claims carry `measurement_registers` in Rust's JSON shape. The guest kernel holds these registers, so their history holds only while the guest kernel of the pinned image is uncompromised; they are not equivalent to TDX `RTMR[3]`. `snp.ReplayEventLog` is Rust's `replay` over the evidence: the registers the log claims at the report's event count, unverified until pinned. |
 | **No per-field size caps on direct calls** | tdx, az-snp, az-tdx | `teetypes.CheckFieldSize` (1 MiB, mirroring Rust's `MAX_EVIDENCE_FIELD_SIZE`) bounds `hcl_report`, `vcek`/`td_quote`/`quote`, `cc_eventlog`, and the vTPM quote fields. |
 | No library-level PCR pins (only `remote.EnforcePCRs`) | az-snp, az-tdx, legacy GCE | `VerifyParams.ExpectedPCRs` pins vTPM PCRs; a pin outside the signed selection is an error, and so is a pin on a platform without a vTPM quote (refused by `teeverify`, `tdx` and `snp`). `tpmcommon.CheckPCRPins` is the shared rule, also behind `remote.EnforcePCRs` and `attestation.VerifyAttestationWithPCRs`. Rust reports a mismatch as `pcrs_match: false`; Go errors and sets `PCRsMatch` true. |
 | TPMS_ATTEST type and PCR bank were not checked | az-snp, az-tdx | The quote must be `TPM_ST_ATTEST_QUOTE` (0x8018) over exactly one SHA-256 selection, like Rust's `is_sha256_quote`. Go also checks the `\xFFTCG` magic there. |
@@ -122,6 +122,11 @@ logic) and were intentionally **not** faked:
   ambiguity.
 - **SNP TCB claims.** Go's SNP claims carry the committed and launch TCB in
   `platform_data` (`committed_tcb`, `launch_tcb`); Rust's carry neither.
+- **KMR anchor convention.** `runtimemeasure.SNPKMR` seeds `SHA-384(anchor)`
+  into the chosen kernel register, as on TDX `RTMR[3]`. attestation-rs's
+  `SnpKmr` backend uses `SeedKind::None` and refuses an anchor. Expected values
+  computed by the two libraries for the same anchor therefore differ. Open;
+  behaviour is unchanged on both sides.
 - **`dstack`** is declared in `teetypes` but has no dispatcher case (fails
   closed); Rust verifies it via the TDX path.
 - **NVIDIA GPU attestation** exists only in Rust. A Go verifier handed a

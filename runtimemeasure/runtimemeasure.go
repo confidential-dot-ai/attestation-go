@@ -24,7 +24,8 @@
 //   - A bare-metal SEV-SNP guest whose kernel provides measurement registers
 //     has 16 software registers, replayed from an event log the evidence
 //     carries. Only that kernel has them, which no platform tag says, so a
-//     caller selects them with [SNPKMR].
+//     caller selects them with [SNPKMR]. The kernel holds them, so their
+//     history holds only while it is uncompromised, unlike RTMR[3].
 //
 // Each of these is a [Backend]. Callers that only need "was this guest
 // launched with my anchor" use [VerifyBinding], which picks the backend with

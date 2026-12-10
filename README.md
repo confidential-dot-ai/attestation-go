@@ -87,6 +87,11 @@ and TDX refuse the mode. In the guest, call
 `snp.AttachEventLog(&evidence, snp.EventLogPath)` right after requesting the
 report.
 
+The guest kernel holds these registers. Code running in that kernel can reset
+them, rewrite the log and still get genuine reports with a matching
+commitment. Their history holds only while the guest kernel of the pinned image
+is uncompromised, so they are not equivalent to TDX `RTMR[3]`.
+
 ## Runtime measurement (`runtimemeasure`)
 
 Launch measurement covers what booted. Runtime measurement covers what the
@@ -100,7 +105,8 @@ that hides the difference:
 
 | | Intel TDX | AMD SEV-SNP | SEV-SNP kernel registers |
 |---|---|---|---|
-| Where the binding lives | RTMR[3], hardware append-only | HOSTDATA, fixed at launch | One of 16 kernel registers, replayed from the evidence's log |
+| Where the binding lives | RTMR[3] | HOSTDATA, fixed at launch | One of 16 kernel registers, replayed from the evidence's log |
+| Register holder (`Capability().Holder`) | Platform: the TDX module; the guest can only extend it | Launch: nothing extends it | Guest kernel: history holds only while that kernel is uncompromised |
 | Width | 48 bytes (SHA-384) | 32 bytes (SHA-256) | 48 bytes (SHA-384) |
 | Per-workload extends | Yes | None — `ErrNoRegister` | Yes, by the kernel |
 | `Backend` | `TDXRTMR3` | `SNPHostData` | `SNPKMR{Index: i}` |
@@ -123,6 +129,8 @@ a `Seed` from the anchor, then one `Event` per workload. The verifier requires
 every register to equal its `ExpectedMeasurementRegisters` entry, so `Expect`
 computes the pin and `VerifyBindingWith` reads it back from the result. This
 library has no in-guest extend for these registers; the kernel does that.
+`Binding` refuses a result unless it reports `LaunchDigestMatch` and
+`MeasurementRegistersMatch` as true.
 
 ```go
 kmr := runtimemeasure.SNPKMR{Index: 0}
