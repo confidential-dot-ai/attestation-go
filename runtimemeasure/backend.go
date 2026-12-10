@@ -188,10 +188,14 @@ func (SNPHostData) fromDigest(digest []byte, extends []string) ([]byte, error) {
 // uncompromised, so a KMR binding is not equivalent to RTMR[3].
 //
 // Binding reads registers the SEV-SNP verifier replayed from the evidence's
-// event log, so the result must come from verifying with
-// [teetypes.VerifyParams.ExpectedMeasurementRegisters]; the trust caveats
-// documented there apply. To pin the registers the log claims and decide
-// here instead, take them from snp.ReplayEventLog.
+// event log, and refuses a result that does not report both
+// LaunchDigestMatch and MeasurementRegistersMatch as true. It cannot tell who
+// set those flags, so the caller must trust the result's source and must have
+// pinned, through [teetypes.VerifyParams.ExpectedLaunchDigest], an image
+// whose kernel provides the registers; the caveats documented at
+// [teetypes.VerifyParams.ExpectedMeasurementRegisters] apply. To pin the
+// registers the log claims and decide here instead, take them from
+// snp.ReplayEventLog.
 type SNPKMR struct {
 	// Index is the register, 0 to 15.
 	Index int
@@ -223,6 +227,11 @@ func (k SNPKMR) Binding(r *teetypes.VerificationResult) ([]byte, error) {
 	registers, err := r.Claims.MeasurementRegisters()
 	if err != nil {
 		return nil, err
+	}
+	// Registers in claims prove nothing unless the verifier checked them
+	// against the signed report of a pinned image.
+	if !isTrue(r.LaunchDigestMatch) || !isTrue(r.MeasurementRegistersMatch) {
+		return nil, fmt.Errorf("result does not report a matched launch digest and measurement registers, so its kernel measurement registers are unverified")
 	}
 	return registers.Registers[k.Index], nil
 }
@@ -282,3 +291,5 @@ func seededRegister(digest []byte, extends []string) ([]byte, error) {
 	reg := FromDigestsSeeded(Extend(Zero, [Size]byte(digest)), extends)
 	return reg[:], nil
 }
+
+func isTrue(b *bool) bool { return b != nil && *b }

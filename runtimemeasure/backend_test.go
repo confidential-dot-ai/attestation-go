@@ -3,6 +3,7 @@ package runtimemeasure
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -30,6 +31,8 @@ func kmrResult(p teetypes.PlatformType, index int, reg []byte) *teetypes.Verific
 		Claims: teetypes.Claims{PlatformData: map[string]any{
 			"measurement_registers": teetypes.MeasurementRegisters{EventCount: 1, Registers: registers},
 		}},
+		LaunchDigestMatch:         teetypes.Ptr(true),
+		MeasurementRegistersMatch: teetypes.Ptr(true),
 	}
 }
 
@@ -279,5 +282,47 @@ func TestSNPKMRReadsAVerifiedReport(t *testing.T) {
 		if got, err := (SNPKMR{Index: i}).Binding(res); err != nil || !bytes.Equal(got, registers[i]) {
 			t.Errorf("SNPKMR{%d}.Binding() = %x, %v, want %x", i, got, err, registers[i])
 		}
+	}
+}
+
+// A KMR binding must come from a result verified in measurement register mode
+// against a pinned launch digest; registers alone in the claims prove nothing.
+func TestSNPKMRBindingRequiresAVerifiedPin(t *testing.T) {
+	seed := Seed(anchor)
+	unpinned := kmrResult(teetypes.PlatformSNP, 0, seed[:])
+	unpinned.LaunchDigestMatch = nil
+	mismatched := kmrResult(teetypes.PlatformSNP, 0, seed[:])
+	mismatched.LaunchDigestMatch = teetypes.Ptr(false)
+	unreplayed := kmrResult(teetypes.PlatformSNP, 0, seed[:])
+	unreplayed.MeasurementRegistersMatch = nil
+	registersMismatched := kmrResult(teetypes.PlatformSNP, 0, seed[:])
+	registersMismatched.MeasurementRegistersMatch = teetypes.Ptr(false)
+	wire, err := json.Marshal(kmrResult(teetypes.PlatformSNP, 0, seed[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unverified teetypes.VerificationResult
+	if err := json.Unmarshal(wire, &unverified); err != nil {
+		t.Fatal(err)
+	}
+	unverified.LaunchDigestMatch, unverified.MeasurementRegistersMatch = nil, nil
+	for _, tc := range []struct {
+		name   string
+		result *teetypes.VerificationResult
+	}{
+		{"launch digest not pinned", unpinned},
+		{"launch digest mismatched", mismatched},
+		{"registers not verified", unreplayed},
+		{"registers mismatched", registersMismatched},
+		{"claims never verified", &unverified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := (SNPKMR{}).Binding(tc.result); err == nil {
+				t.Fatalf("SNPKMR.Binding() = %x, nil, want an error", got)
+			}
+		})
+	}
+	if _, err := (SNPKMR{}).Binding(kmrResult(teetypes.PlatformSNP, 0, seed[:])); err != nil {
+		t.Fatalf("SNPKMR.Binding(verified) = %v", err)
 	}
 }
