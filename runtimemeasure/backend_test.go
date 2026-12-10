@@ -297,15 +297,8 @@ func TestSNPKMRBindingRequiresAVerifiedPin(t *testing.T) {
 	unreplayed.MeasurementRegistersMatch = nil
 	registersMismatched := kmrResult(teetypes.PlatformSNP, 0, seed[:])
 	registersMismatched.MeasurementRegistersMatch = teetypes.Ptr(false)
-	wire, err := json.Marshal(kmrResult(teetypes.PlatformSNP, 0, seed[:]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var unverified teetypes.VerificationResult
-	if err := json.Unmarshal(wire, &unverified); err != nil {
-		t.Fatal(err)
-	}
-	unverified.LaunchDigestMatch, unverified.MeasurementRegistersMatch = nil, nil
+	claimsOnly := kmrResult(teetypes.PlatformSNP, 0, seed[:])
+	claimsOnly.LaunchDigestMatch, claimsOnly.MeasurementRegistersMatch = nil, nil
 	for _, tc := range []struct {
 		name   string
 		result *teetypes.VerificationResult
@@ -314,7 +307,7 @@ func TestSNPKMRBindingRequiresAVerifiedPin(t *testing.T) {
 		{"launch digest mismatched", mismatched},
 		{"registers not verified", unreplayed},
 		{"registers mismatched", registersMismatched},
-		{"claims never verified", &unverified},
+		{"wire claims without match flags", roundTrip(t, claimsOnly)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, err := (SNPKMR{}).Binding(tc.result); err == nil {
@@ -325,4 +318,22 @@ func TestSNPKMRBindingRequiresAVerifiedPin(t *testing.T) {
 	if _, err := (SNPKMR{}).Binding(kmrResult(teetypes.PlatformSNP, 0, seed[:])); err != nil {
 		t.Fatalf("SNPKMR.Binding(verified) = %v", err)
 	}
+	// Binding cannot authenticate the flags: a decoded result that claims
+	// them binds, as the SNPKMR doc states.
+	if _, err := (SNPKMR{}).Binding(roundTrip(t, kmrResult(teetypes.PlatformSNP, 0, seed[:]))); err != nil {
+		t.Fatalf("SNPKMR.Binding(decoded with flags) = %v", err)
+	}
+}
+
+func roundTrip(t *testing.T, r *teetypes.VerificationResult) *teetypes.VerificationResult {
+	t.Helper()
+	wire, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded teetypes.VerificationResult
+	if err := json.Unmarshal(wire, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	return &decoded
 }

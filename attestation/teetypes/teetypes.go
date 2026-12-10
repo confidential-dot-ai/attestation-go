@@ -128,7 +128,8 @@ const MeasurementRegisterCount = 16
 // registers as one report commits to them: the replay of the first
 // EventCount entries of the kernel's event log. Each register is a SHA-384
 // chain, so Registers holds MeasurementRegisterCount values of 48 bytes. The
-// JSON shape is attestation-rs's.
+// JSON shape is attestation-rs's. The guest kernel holds them, so their
+// history holds only while that kernel is uncompromised, unlike TDX RTMR[3].
 type MeasurementRegisters struct {
 	EventCount uint32   `json:"event_count"`
 	Registers  [][]byte `json:"registers"`
@@ -250,7 +251,9 @@ func (c Claims) RTMR(i int) ([]byte, error) {
 // platform_data["measurement_registers"]. Absent or malformed is an error, so
 // a caller pinning a register fails closed. Pin through
 // VerifyParams.ExpectedMeasurementRegisters, which the verifier checks
-// against the signed report; use this accessor to read verified claims.
+// against the signed report; use this accessor to read claims from that
+// verification. Even then the registers hold only while the guest kernel of
+// the pinned image is uncompromised.
 func (c Claims) MeasurementRegisters() (MeasurementRegisters, error) {
 	v, ok := c.PlatformData["measurement_registers"]
 	if !ok || v == nil {

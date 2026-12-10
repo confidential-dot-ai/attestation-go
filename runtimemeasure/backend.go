@@ -17,31 +17,27 @@ type Capability struct {
 	// EvidenceLog is true when the evidence carries a log of every extend,
 	// which the verifier replays before [Backend.Binding] can read a result.
 	EvidenceLog bool
-	// Holder is who holds the binding and so whether it can be reset. Select
-	// on it, not on Registers, when history must survive a guest-kernel
-	// compromise.
+	// Holder says who can reset the binding; select on it when history must
+	// survive a guest-kernel compromise.
 	Holder Holder
 }
 
-// Holder is who holds a backend's binding, and so what an attacker must
-// compromise to reset it. The zero value is none of the named holders, so a [Backend] that sets
-// nothing never reads as [HolderPlatform].
+// Holder is who holds a backend's binding. The zero value names no holder,
+// so a [Backend] that sets none never reads as [HolderPlatform].
 type Holder int
 
 const (
 	// HolderLaunch: the value is fixed at launch and nothing extends it.
 	HolderLaunch Holder = iota + 1
-	// HolderPlatform: the TEE platform holds the register outside the guest,
-	// which can only extend it, so its history survives a guest-kernel
-	// compromise.
+	// HolderPlatform: the TEE platform holds the register and the guest can
+	// only extend it, so history survives a guest-kernel compromise.
 	HolderPlatform
-	// HolderGuestKernel: the guest kernel holds the register, so its history
-	// holds only while that kernel is uncompromised.
+	// HolderGuestKernel: the guest kernel holds the register, so history holds
+	// only while that kernel is uncompromised.
 	HolderGuestKernel
 )
 
-// String returns "launch", "platform" or "guest kernel", and "unspecified"
-// for any other value.
+// String returns the holder's name, or "unspecified" for the zero value.
 func (h Holder) String() string {
 	switch h {
 	case HolderLaunch:
@@ -101,8 +97,7 @@ func forPlatform(p teetypes.PlatformType) (launchFileBackend, error) {
 // per workload with [Event].
 type TDXRTMR3 struct{}
 
-// Capability reports one extendable register, held by the TDX module, and no
-// evidence log.
+// Capability reports one extendable register and no evidence log.
 func (TDXRTMR3) Capability() Capability {
 	return Capability{Registers: 1, Holder: HolderPlatform}
 }
@@ -136,7 +131,7 @@ func (TDXRTMR3) fromDigest(digest []byte, extends []string) ([]byte, error) {
 // committed by the launcher and never extended.
 type SNPHostData struct{}
 
-// Capability reports no extendable register: HOSTDATA is fixed at launch.
+// Capability reports no extendable register.
 func (SNPHostData) Capability() Capability { return Capability{Holder: HolderLaunch} }
 
 // String names the field.
@@ -182,27 +177,22 @@ func (SNPHostData) fromDigest(digest []byte, extends []string) ([]byte, error) {
 // [ForPlatform] never picks it, so the caller names the register; the zero
 // value is register 0.
 //
-// The guest kernel holds these registers ([HolderGuestKernel]): code running
-// in it can reset them and rewrite the log, and still get genuine reports.
-// Their history holds only while the guest kernel of the pinned image is
-// uncompromised, so a KMR binding is not equivalent to RTMR[3].
+// The guest kernel holds these registers and can reset them and rewrite the
+// log, so a binding holds only while the pinned image's kernel is
+// uncompromised; it is not equivalent to RTMR[3].
 //
-// Binding reads registers the SEV-SNP verifier replayed from the evidence's
-// event log, and refuses a result that does not report both
-// LaunchDigestMatch and MeasurementRegistersMatch as true. It cannot tell who
-// set those flags, so the caller must trust the result's source and must have
-// pinned, through [teetypes.VerifyParams.ExpectedLaunchDigest], an image
-// whose kernel provides the registers; the caveats documented at
-// [teetypes.VerifyParams.ExpectedMeasurementRegisters] apply. To pin the
-// registers the log claims and decide here instead, take them from
-// snp.ReplayEventLog.
+// Binding refuses a result unless LaunchDigestMatch and
+// MeasurementRegistersMatch are true. It cannot tell who set them, so the
+// result must come from verifying with
+// [teetypes.VerifyParams.ExpectedMeasurementRegisters]; the caveats documented
+// there apply. To pin the registers the log claims and decide here instead,
+// take them from snp.ReplayEventLog.
 type SNPKMR struct {
 	// Index is the register, 0 to 15.
 	Index int
 }
 
-// Capability reports 16 registers held by the guest kernel and an evidence
-// log.
+// Capability reports 16 registers and an evidence log.
 func (SNPKMR) Capability() Capability {
 	return Capability{Registers: teetypes.MeasurementRegisterCount, EvidenceLog: true, Holder: HolderGuestKernel}
 }
@@ -228,8 +218,6 @@ func (k SNPKMR) Binding(r *teetypes.VerificationResult) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Registers in claims prove nothing unless the verifier checked them
-	// against the signed report of a pinned image.
 	if !isTrue(r.LaunchDigestMatch) || !isTrue(r.MeasurementRegistersMatch) {
 		return nil, fmt.Errorf("result does not report a matched launch digest and measurement registers, so its kernel measurement registers are unverified")
 	}

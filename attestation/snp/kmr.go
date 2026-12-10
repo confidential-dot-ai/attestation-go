@@ -11,6 +11,10 @@ package snp
 // caller_data is the 64 bytes the requester asked for. Registers start at
 // zero, an extend with digest d is R[i] = SHA-384(R[i] || d), and each log
 // entry is i (one byte) || d (48 bytes).
+//
+// The kernel, not the platform, holds the registers: code running in it can
+// reset them and rewrite the log. Their history holds only while the guest
+// kernel of the pinned image is uncompromised, unlike TDX RTMR[3].
 
 import (
 	"crypto/sha512"
@@ -100,7 +104,8 @@ func checkKMRParams(params teetypes.VerifyParams, platform teetypes.PlatformType
 // verifier checks the signed report commits to them, then decide with
 // runtimemeasure.VerifyBindingWith or MatchBindingPrefixWith. Those decide
 // one register; the others, and all of them when pinned alone, accept
-// whatever the guest measured.
+// whatever the guest measured. Even verified, they hold only while the guest
+// kernel is uncompromised.
 func ReplayEventLog(ev SnpEvidence) (*teetypes.MeasurementRegisters, error) {
 	if err := teetypes.CheckFieldSize("attestation_report", len(ev.AttestationReport)); err != nil {
 		return nil, fmt.Errorf("snp: %w", err)
