@@ -119,6 +119,12 @@ func socketTransport(socketPath string) *http.Transport {
 	}
 }
 
+// trustedUID reports whether uid is root or self, the only users that can
+// serve or own the socket.
+func trustedUID(uid uint32, self int) bool {
+	return uid == 0 || int64(uid) == int64(self)
+}
+
 // validateSocket asserts socketPath is a real socket (not a symlink to one),
 // not world-writable, and owned by root or by this process.
 func validateSocket(socketPath string) error {

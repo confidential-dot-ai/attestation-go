@@ -17,7 +17,7 @@ func checkSocketOwner(fi fs.FileInfo, socketPath string) error {
 	if !ok {
 		return fmt.Errorf("attestation-api socket %q: ownership cannot be read from %T", socketPath, fi.Sys())
 	}
-	if st.Uid != 0 && int(st.Uid) != os.Getuid() {
+	if !trustedUID(st.Uid, os.Getuid()) {
 		return fmt.Errorf("attestation-api socket %q is owned by uid %d (want root or this process's uid)", socketPath, st.Uid)
 	}
 	return nil
