@@ -18,10 +18,13 @@
 //	c := remote.NewClient("unix:///run/attestation/attest.sock")
 //
 // A routable HTTP address lets anything that can influence name resolution or
-// routing answer in the service's place. The socket's owner and mode are
-// re-checked on every request — connections are not pooled — so a socket
-// swapped or made world-writable after startup fails closed rather than being
-// trusted for the process's lifetime.
+// routing answer in the service's place. Every request opens a new connection
+// and admits it only if the kernel reports that the process serving it runs as
+// root or as this process's uid. That peer check is the trust boundary: it is
+// made about the connection itself, so it holds even if the socket path is
+// swapped between the checks and the connect. The socket file's type, mode and
+// owner are checked before each connect too, for clearer errors. On platforms
+// with no peer-credential call, a "unix://" address fails closed.
 //
 // # Platform neutrality
 //
@@ -103,20 +106,58 @@ func NewClientWithHTTP(baseURL string, httpClient *http.Client) Client {
 	}
 }
 
-// socketTransport dials socketPath for every request, validating it first so
-// the caller never talks to a socket an untrusted actor replaced. Keep-alive is
-// off: a pooled connection would outlive the check that admitted it.
+// socketTransport opens a new connection to socketPath for every request and
+// admits it only if its peer runs as root or as this process's uid. Keep-alive
+// is off: a pooled connection would outlive the check that admitted it.
 func socketTransport(socketPath string) *http.Transport {
-	dialer := net.Dialer{Timeout: socketDialTimeout}
-	return &http.Transport{
-		DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			if err := validateSocket(socketPath); err != nil {
-				return nil, err
-			}
-			return dialer.DialContext(ctx, "unix", socketPath)
-		},
+	return socketDialer{path: socketPath, peerUID: socketPeerUID}.transport()
+}
+
+type socketDialer struct {
+	path    string
+	peerUID func(*net.UnixConn) (uint32, error)
+	// beforeConnect, when set, runs between the pre-dial check and the connect.
+	beforeConnect func()
+}
+
+func (d socketDialer) transport() *http.Transport {
+	return &http.Transport{DisableKeepAlives: true, DialContext: d.dial}
+}
+
+func (d socketDialer) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	if err := validateSocket(d.path); err != nil {
+		return nil, err
 	}
+	if d.beforeConnect != nil {
+		d.beforeConnect()
+	}
+	dialer := net.Dialer{Timeout: socketDialTimeout}
+	conn, err := dialer.DialContext(ctx, "unix", d.path)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.checkPeer(conn); err != nil {
+		_ = conn.Close() // The refusal is the error worth returning.
+		return nil, err
+	}
+	return conn, nil
+}
+
+// checkPeer is the trust boundary of a "unix://" client: the path checks run
+// before the connect and cannot vouch for the socket actually reached.
+func (d socketDialer) checkPeer(conn net.Conn) error {
+	unixConn, ok := conn.(*net.UnixConn)
+	if !ok {
+		return fmt.Errorf("attestation-api socket %q: connection is a %T, not a Unix socket", d.path, conn)
+	}
+	uid, err := d.peerUID(unixConn)
+	if err != nil {
+		return fmt.Errorf("attestation-api socket %q: read peer credentials: %w", d.path, err)
+	}
+	if !trustedUID(uid, os.Getuid()) {
+		return fmt.Errorf("attestation-api socket %q is served by uid %d (want root or this process's uid)", d.path, uid)
+	}
+	return nil
 }
 
 // trustedUID reports whether uid is root or self, the only users that can
@@ -126,7 +167,9 @@ func trustedUID(uid uint32, self int) bool {
 }
 
 // validateSocket asserts socketPath is a real socket (not a symlink to one),
-// not world-writable, and owned by root or by this process.
+// not world-writable, and owned by root or by this process. It reads the path,
+// not the connection, so it is not the security boundary: [socketDialer.checkPeer]
+// is. It runs first because its errors name the misconfiguration.
 func validateSocket(socketPath string) error {
 	if !filepath.IsAbs(socketPath) {
 		return fmt.Errorf("attestation-api socket %q must be an absolute path", socketPath)
