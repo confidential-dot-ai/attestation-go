@@ -97,7 +97,7 @@ func New(t testing.TB) *Stub {
 
 // NewUnix starts a stub serving on a Unix socket in t.TempDir(), closed at test
 // cleanup. Use it to exercise the transport [remote.NewClient] selects for a
-// "unix://" address, which re-validates the socket's owner and mode on every
+// "unix://" address, which checks the socket and its peer's uid on every
 // request; [New] is otherwise equivalent and cheaper.
 func NewUnix(t testing.TB) *Stub {
 	t.Helper()

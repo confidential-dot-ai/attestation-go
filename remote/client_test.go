@@ -225,3 +225,25 @@ func TestAttestRequestOmitsEmptyPlatform(t *testing.T) {
 		t.Errorf("empty platform is sent, which the service refuses: %s", body)
 	}
 }
+
+func TestTrustedUID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		uid  uint32
+		self int
+		want bool
+	}{
+		{"root", 0, 1000, true},
+		{"self", 1000, 1000, true},
+		{"other user", 1001, 1000, false},
+		{"self is root, other user", 1000, 0, false},
+		{"no self uid, root", 0, -1, true},
+		{"no self uid, max uid", 1<<32 - 1, -1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := trustedUID(tc.uid, tc.self); got != tc.want {
+				t.Errorf("trustedUID(%d, %d) = %v, want %v", tc.uid, tc.self, got, tc.want)
+			}
+		})
+	}
+}

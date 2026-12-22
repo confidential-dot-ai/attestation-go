@@ -370,8 +370,12 @@ would report it as enforced.
 The `/verify` verdict is not signed, so the client trusts whatever answers.
 Prefer a Unix-domain socket inside the trust boundary — a routable address lets
 anything that can influence name resolution or routing answer in the service's
-place. The socket's owner and mode are re-checked on **every dial**, so one
-swapped or made world-writable after startup fails closed.
+place. Every request opens a new connection and admits it only if the kernel
+reports that its peer runs as root or as this process's uid, so a socket
+swapped after startup, or between the checks and the connect, fails closed. The
+socket file's type, mode and owner are checked before each connect too. Linux,
+macOS, FreeBSD and Solaris have a peer-credential call; elsewhere a `unix://`
+address fails closed.
 
 ### Platform neutrality
 
