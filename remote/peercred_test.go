@@ -5,6 +5,7 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -95,5 +96,32 @@ func TestSocketSwappedAfterCheckIsRefused(t *testing.T) {
 	}
 	if n := impostorHits.Load(); n != 0 {
 		t.Errorf("impostor served %d requests, want 0", n)
+	}
+}
+
+// An unreadable credential comes with uid 0, root's uid, so only the error
+// keeps the connection from being admitted.
+func TestUnreadablePeerCredentialsAreRefused(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "attest.sock")
+	serveHealth(t, sock)
+	errNoCred := errors.New("no peer credentials")
+	d := socketDialer{path: sock, peerUID: func(*net.UnixConn) (uint32, error) { return 0, errNoCred }}
+
+	conn, err := d.dial(context.Background(), "", "")
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("dial with unreadable peer credentials = nil error, want a refusal")
+	}
+	if !errors.Is(err, errNoCred) || !strings.Contains(err.Error(), sock) {
+		t.Errorf("dial with unreadable peer credentials = %q, want it to wrap %q and name %q", err, errNoCred, sock)
+	}
+}
+
+func TestCheckPeerRefusesNonUnixConn(t *testing.T) {
+	client, server := net.Pipe()
+	defer func() { _ = client.Close(); _ = server.Close() }()
+	d := socketDialer{path: "/run/attest.sock", peerUID: func(*net.UnixConn) (uint32, error) { return 0, nil }}
+	if err := d.checkPeer(client); err == nil || !strings.Contains(err.Error(), "not a Unix socket") {
+		t.Errorf("checkPeer(net.Pipe conn) = %v, want a not-a-Unix-socket refusal", err)
 	}
 }
