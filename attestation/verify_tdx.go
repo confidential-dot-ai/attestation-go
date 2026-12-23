@@ -6,7 +6,7 @@ import (
 	tv "github.com/google/go-tdx-guest/verify"
 )
 
-// verifyTdxOpts allows for customizing the functionality of VerifyAttestation's TDX verification.
+// verifyTdxOpts allows for customizing the functionality of VerifyAttestationWithOptions' TDX verification.
 type verifyTdxOpts struct {
 	Validation   *validate.Options
 	Verification *tv.Options

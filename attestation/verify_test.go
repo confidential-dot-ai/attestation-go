@@ -1,37 +1,15 @@
-package attestation_test
+package attestation
 
 import (
 	"bytes"
-	"encoding/base64"
-	"os"
+	"crypto"
 	"strings"
 	"testing"
 
 	pb "github.com/google/go-tpm-tools/proto/attest"
 	tpmpb "github.com/google/go-tpm-tools/proto/tpm"
 	"google.golang.org/protobuf/proto"
-
-	"github.com/confidential-dot-ai/attestation-go/attestation"
 )
-
-var gceNonce = []byte("fixed-deterministic-nonce-for-server")
-
-func gceFixture(t *testing.T) *pb.Attestation {
-	t.Helper()
-	enc, err := os.ReadFile("testdata/attestation.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := base64.StdEncoding.DecodeString(string(enc))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var a pb.Attestation
-	if err := proto.Unmarshal(raw, &a); err != nil {
-		t.Fatal(err)
-	}
-	return &a
-}
 
 func sha256Quote(t *testing.T, a *pb.Attestation) *tpmpb.Quote {
 	t.Helper()
@@ -53,8 +31,9 @@ func marshal(t *testing.T, a *pb.Attestation) []byte {
 	return b
 }
 
-func TestVerifyAttestationWithPCRs(t *testing.T) {
-	a := gceFixture(t)
+func TestVerifyAttestationExpectedPCRs(t *testing.T) {
+	a := loadFixture(t)
+	ak := loadFixtureAK(t)
 	pcr4 := bytes.Clone(sha256Quote(t, a).GetPcrs().GetPcrs()[4])
 	flipped := bytes.Clone(pcr4)
 	flipped[0] ^= 0xFF
@@ -80,6 +59,15 @@ func TestVerifyAttestationWithPCRs(t *testing.T) {
 	}
 	noSHA256.Quotes = kept
 
+	verify := func(a *pb.Attestation, pins map[int][]byte) error {
+		_, err := VerifyAttestationWithOptions(marshal(t, a), "binarypb", VerifyOptions{
+			Nonce:        fixtureNonce,
+			TrustedAKs:   []crypto.PublicKey{ak},
+			ExpectedPCRs: pins,
+		})
+		return err
+	}
+
 	rejects := []struct {
 		name        string
 		attestation *pb.Attestation
@@ -94,14 +82,13 @@ func TestVerifyAttestationWithPCRs(t *testing.T) {
 	}
 	for _, tc := range rejects {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := attestation.VerifyAttestationWithPCRs(marshal(t, tc.attestation), "binarypb", gceNonce, nil, tc.pins)
-			if err == nil || !strings.Contains(err.Error(), "PCR pins") {
-				t.Fatalf("VerifyAttestationWithPCRs(pins %v) = %v, want PCR pin rejection", tc.pins, err)
+			if err := verify(tc.attestation, tc.pins); err == nil || !strings.Contains(err.Error(), "PCR pins") {
+				t.Fatalf("VerifyAttestationWithOptions(pins %v) = %v, want PCR pin rejection", tc.pins, err)
 			}
 		})
 	}
 
-	if _, err := attestation.VerifyAttestationWithPCRs(marshal(t, a), "binarypb", gceNonce, nil, map[int][]byte{4: pcr4}); err != nil {
-		t.Fatalf("VerifyAttestationWithPCRs(own PCR[4]) = %v, want nil", err)
+	if err := verify(a, map[int][]byte{4: pcr4}); err != nil {
+		t.Fatalf("VerifyAttestationWithOptions(own PCR[4]) = %v, want nil", err)
 	}
 }
