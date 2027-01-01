@@ -85,6 +85,38 @@ func ReplayRTLog(ctx context.Context, events []byte) (string, error) {
 	return hexRegister, nil
 }
 
+// VerifySNPRegisters verifies SEV-SNP evidence whose REPORT_DATA commits to callerData and the first
+// UngroundedRegisters.EventCount entries of its event log, with registers 1 to 15 zero; later entries are
+// not authenticated. It checks the evidence at evalTime against policies, which must not pin what this mode
+// decides, and floors, a minimum TCB per processor family, both JSON as attestation-rs
+// verify_attached_current_snp_registers defines them. A refusal is an *Error, as in Verify.
+func VerifySNPRegisters(
+	ctx context.Context,
+	envelope []byte,
+	policies []byte,
+	floors []byte,
+	callerData [64]byte,
+	evalTime time.Time,
+) (*SNPRegistersVerdict, error) {
+	answer, err := snpRegistersAnswer(ctx, envelope, policies, floors, callerData, evalTime)
+	if err != nil {
+		return nil, err
+	}
+	return decodeSNPRegistersVerdict(answer)
+}
+
+// SNPRegistersVerdict is an accepted verdict and, beside it, the guest's claimed registers, which no measurement grounds.
+type SNPRegistersVerdict struct {
+	Result              json.RawMessage     `json:"result"`
+	UngroundedRegisters UngroundedRegisters `json:"ungrounded_registers"`
+}
+
+// UngroundedRegisters is the guest's claim: compare Register0 with ReplayRTLog over the events you expect.
+type UngroundedRegisters struct {
+	EventCount uint32 `json:"event_count"`
+	Register0  string `json:"register_0"`
+}
+
 func verifyAnswer(ctx context.Context, envelope, policies []byte, evalTime time.Time) ([]byte, error) {
 	if evalTime.Unix() < 0 {
 		return nil, badRequest(evalTimeBeforeEpoch)
@@ -113,6 +145,34 @@ func replayAnswer(ctx context.Context, events []byte) ([]byte, error) {
 		return nil, err
 	}
 	return invoke(ctx, instance, "attestation_replay_rtlog", params...)
+}
+
+func snpRegistersAnswer(
+	ctx context.Context,
+	envelope []byte,
+	policies []byte,
+	floors []byte,
+	callerData [64]byte,
+	evalTime time.Time,
+) ([]byte, error) {
+	if evalTime.Unix() < 0 {
+		return nil, badRequest(evalTimeBeforeEpoch)
+	}
+	instance, err := newInstance(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = instance.Close(ctx) }()
+	params, err := writeArguments(ctx, instance, envelope, policies, floors)
+	if err != nil {
+		return nil, err
+	}
+	callerDataPtr, err := writeArgument(ctx, instance, callerData[:])
+	if err != nil {
+		return nil, err
+	}
+	params = append(params, uint64(callerDataPtr), uint64(evalTime.Unix()))
+	return invoke(ctx, instance, "attestation_verify_attached_current_snp_registers", params...)
 }
 
 type verifier struct {
@@ -251,6 +311,47 @@ func isRefused(decoded answerJSON) bool {
 // hasOKValue treats "ok": null as absent: json.RawMessage keeps a JSON null as the bytes "null".
 func hasOKValue(decoded answerJSON) bool {
 	return decoded.OK != nil && string(decoded.OK) != "null"
+}
+
+type snpRegistersVerdictJSON struct {
+	Result              json.RawMessage          `json:"result"`
+	UngroundedRegisters *ungroundedRegistersJSON `json:"ungrounded_registers"`
+}
+
+type ungroundedRegistersJSON struct {
+	EventCount *uint32 `json:"event_count"`
+	Register0  *string `json:"register_0"`
+}
+
+func decodeSNPRegistersVerdict(answer []byte) (*SNPRegistersVerdict, error) {
+	accepted, err := decodeAnswer(answer)
+	if err != nil {
+		return nil, err
+	}
+	var decoded snpRegistersVerdictJSON
+	decoder := json.NewDecoder(bytes.NewReader(accepted))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return nil, fmt.Errorf("%w: %w", errMalformedAnswer, err)
+	}
+	if !holdsResultAndRegisters(decoded) {
+		return nil, fmt.Errorf("%w: it does not hold both a result and the registers", errMalformedAnswer)
+	}
+	return &SNPRegistersVerdict{
+		Result: decoded.Result,
+		UngroundedRegisters: UngroundedRegisters{
+			EventCount: *decoded.UngroundedRegisters.EventCount,
+			Register0:  *decoded.UngroundedRegisters.Register0,
+		},
+	}, nil
+}
+
+func holdsResultAndRegisters(decoded snpRegistersVerdictJSON) bool {
+	return decoded.Result != nil && string(decoded.Result) != "null" && holdsBothRegisterFields(decoded.UngroundedRegisters)
+}
+
+func holdsBothRegisterFields(registers *ungroundedRegistersJSON) bool {
+	return registers != nil && registers.EventCount != nil && registers.Register0 != nil
 }
 
 func badRequest(message string) *Error {
