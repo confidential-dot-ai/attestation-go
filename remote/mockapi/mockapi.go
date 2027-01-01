@@ -28,16 +28,19 @@ const SNPReportSize = snp.ReportSize
 // Verdict is what /verify answers for every request. The fields map onto
 // [teetypes.VerificationResult]; the match fields are pointers so the
 // no-check wire shape — the service's explicit null — stays expressible.
+//
+// Passed is the policies contract's verdict; the params contract ignores it.
 type Verdict struct {
 	SignatureValid  bool
 	ReportDataMatch *bool
 	InitDataMatch   *bool
 	Claims          teetypes.Claims
+	Passed          bool
 }
 
 // PassingVerdict is the verdict for evidence that verified: signature valid,
-// both bindings matched, and launchDigest reported as the claims' launch
-// digest. The match fields are read only when the request pinned the
+// both bindings matched, passed, and launchDigest reported as the claims'
+// launch digest. The match fields are read only when the request pinned the
 // corresponding value, so an unpinned true is inert.
 func PassingVerdict(launchDigest string) Verdict {
 	return Verdict{
@@ -45,6 +48,7 @@ func PassingVerdict(launchDigest string) Verdict {
 		ReportDataMatch: teetypes.Ptr(true),
 		InitDataMatch:   teetypes.Ptr(true),
 		Claims:          teetypes.Claims{LaunchDigest: launchDigest},
+		Passed:          true,
 	}
 }
 
@@ -83,6 +87,7 @@ type Stub struct {
 	platform  teetypes.PlatformType
 	attest    []remote.AttestRequest
 	verify    []remote.VerifyRequest
+	policies  []remote.VerifyPoliciesRequest
 }
 
 // New starts a stub serving plain HTTP, closed at test cleanup.
@@ -169,13 +174,21 @@ func (s *Stub) AttestRequests() []remote.AttestRequest {
 	return append([]remote.AttestRequest(nil), s.attest...)
 }
 
-// VerifyRequests returns the /verify requests received so far, in order. An
-// undecodable body is refused before it is recorded, so every entry is a
-// request the service accepted.
+// VerifyRequests returns the /verify requests in the params contract received
+// so far, in order. An undecodable body is refused before it is recorded, so
+// every entry is a request the service accepted.
 func (s *Stub) VerifyRequests() []remote.VerifyRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]remote.VerifyRequest(nil), s.verify...)
+}
+
+// VerifyPoliciesRequests returns the /verify requests in the policies
+// contract received so far, in order.
+func (s *Stub) VerifyPoliciesRequests() []remote.VerifyPoliciesRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]remote.VerifyPoliciesRequest(nil), s.policies...)
 }
 
 func (s *Stub) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -232,10 +245,57 @@ func FakeSNPEvidence(reportData []byte) json.RawMessage {
 	return evidence
 }
 
+// verifyMembers are the /verify body members that select its contract. A
+// member sent as null counts as sent.
+type verifyMembers struct {
+	Params   json.RawMessage `json:"params"`
+	Policies json.RawMessage `json:"policies"`
+}
+
+// policiesReply is the service's answer to a policies-contract request.
+type policiesReply struct {
+	Result policiesReplyResult `json:"result"`
+	Passed bool                `json:"passed"`
+}
+
+type policiesReplyResult struct {
+	Platform        teetypes.PlatformType `json:"platform"`
+	Claims          teetypes.Claims       `json:"claims"`
+	ReportDataMatch *bool                 `json:"report_data_match"`
+	InitDataMatch   *bool                 `json:"init_data_match"`
+}
+
 func (s *Stub) handleVerify(w http.ResponseWriter, r *http.Request) {
-	var req remote.VerifyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
 		writeError(w, undecodableBody(err))
+		return
+	}
+	var members verifyMembers
+	if !decodeBody(w, body, &members) {
+		return
+	}
+	switch {
+	case members.Policies != nil && members.Params != nil:
+		writeError(w, bothContracts)
+	case members.Policies != nil:
+		s.answerPolicies(w, body)
+	default:
+		s.answerParams(w, body)
+	}
+}
+
+// bothContracts mirrors the service's refusal of a body that carries policies
+// and params.
+var bothContracts = ErrorReply{
+	Status:  http.StatusBadRequest,
+	Code:    "bad_request",
+	Message: "send policies or params, not both",
+}
+
+func (s *Stub) answerParams(w http.ResponseWriter, body []byte) {
+	var req remote.VerifyRequest
+	if !decodeBody(w, body, &req) {
 		return
 	}
 	s.mu.Lock()
@@ -256,6 +316,41 @@ func (s *Stub) handleVerify(w http.ResponseWriter, r *http.Request) {
 			Claims:          verdict.Claims,
 		},
 	})
+}
+
+func (s *Stub) answerPolicies(w http.ResponseWriter, body []byte) {
+	var req remote.VerifyPoliciesRequest
+	if !decodeBody(w, body, &req) {
+		return
+	}
+	s.mu.Lock()
+	s.policies = append(s.policies, req)
+	verdict, verifyErr := s.verdict, s.verifyErr
+	s.mu.Unlock()
+
+	if verifyErr.Status != 0 {
+		writeError(w, verifyErr)
+		return
+	}
+	writeJSON(w, policiesReply{
+		Result: policiesReplyResult{
+			Platform:        req.Platform,
+			Claims:          verdict.Claims,
+			ReportDataMatch: verdict.ReportDataMatch,
+			InitDataMatch:   verdict.InitDataMatch,
+		},
+		Passed: verdict.Passed,
+	})
+}
+
+// decodeBody decodes body into v, or answers the service's refusal and
+// reports false.
+func decodeBody(w http.ResponseWriter, body []byte, v any) bool {
+	if err := json.Unmarshal(body, v); err != nil {
+		writeError(w, undecodableBody(err))
+		return false
+	}
+	return true
 }
 
 // undecodableBody mirrors the service's JSON rejection: 400 for a body that is

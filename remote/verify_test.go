@@ -936,3 +936,65 @@ func TestEnforceImagesRefusesInitDataPinsUnderAnUnknownTag(t *testing.T) {
 		})
 	}
 }
+
+// Every key attestation-api v0.12.1 sends in a passing policies result, with
+// synthetic values.
+const (
+	serviceSNPResult = `{"platform":"snp","claims":{"launch_digest":"` + digestHex + `","report_data":"00","signed_data":"00","init_data":"00","tcb":{"type":"snp","bootloader":1,"tee":0,"snp":2,"microcode":3},"platform_data":{"vmpl":0}},` +
+		`"report_data_match":true,"host_data_match":null,"launch_digest_match":true,"debug":false,"allow_debug":false,"migrate_ma":false,"vmpl":0,"max_vmpl":0,` +
+		`"reported_tcb":{"bootloader":1,"tee":0,"snp":2,"microcode":3},"min_tcb_met":null,"crl_ok":true,` +
+		`"measurement_registers":{"event_count":2,"registers":[]},"measurement_registers_match":true,"host_data_binding_match":null,"collateral":[]}`
+	serviceTDXResult = `{"platform":"tdx","claims":{"launch_digest":"` + digestHex + `"},"report_data_match":true,"init_data_match":null,"mrtd_match":true,` +
+		`"rtmr_match":[null,true,true,null],"debug":false,"allow_debug":false,"migratable":false,"crl_ok":true,` +
+		`"tcb_status":{"tcb_status":"UpToDate","fmspc":"00","advisory_ids":[],"collateral_expired":false},"tcb_status_accepted":true,"rtmr3_binding_match":null,"collateral":[]}`
+)
+
+func TestVerifyPoliciesReadsTheServiceAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		platform teetypes.PlatformType
+		answer   string
+		want     func(error) bool
+	}{
+		{"snp passed", teetypes.PlatformSNP, `{"result":` + serviceSNPResult + `,"passed":true}`, passes},
+		{"tdx passed", teetypes.PlatformTDX, `{"result":` + serviceTDXResult + `,"passed":true}`, passes},
+		{"passed false", teetypes.PlatformSNP, `{"result":` + serviceSNPResult + `,"passed":false}`, isPolicyRejected},
+		{"passed absent", teetypes.PlatformSNP, `{"result":` + serviceSNPResult + `}`, isPolicyRejected},
+		{"passed null", teetypes.PlatformSNP, `{"result":` + serviceSNPResult + `,"passed":null}`, isPolicyRejected},
+		{"passed as a string", teetypes.PlatformSNP, `{"result":` + serviceSNPResult + `,"passed":"true"}`, isUndecodable},
+		{"result names another platform", teetypes.PlatformSNP, `{"result":` + serviceTDXResult + `,"passed":true}`, isPlatformMismatch},
+		{"result names no platform", teetypes.PlatformSNP, `{"result":{"claims":{}},"passed":true}`, isPlatformMismatch},
+		{"null result names no platform", teetypes.PlatformSNP, `{"result":null,"passed":true}`, isPlatformMismatch},
+		{"no result", teetypes.PlatformSNP, `{"passed":true}`, isUndecodable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.answer))
+			}))
+			t.Cleanup(srv.Close)
+			evidence := teetypes.AttestationEvidence{Platform: tc.platform, Evidence: json.RawMessage(`{}`)}
+			resp, err := NewClient(srv.URL).VerifyPolicies(context.Background(), evidence, json.RawMessage(`{}`))
+			if !tc.want(err) {
+				t.Fatalf("err = %v, want the %s outcome", err, tc.name)
+			}
+			if err == nil && resp.Result.Claims.LaunchDigest != digestHex {
+				t.Fatalf("launch digest = %q, want the answer's", resp.Result.Claims.LaunchDigest)
+			}
+		})
+	}
+}
+
+func passes(err error) bool { return err == nil }
+
+func isPolicyRejected(err error) bool {
+	var rejected *PolicyRejectedError
+	return errors.As(err, &rejected)
+}
+
+func isPlatformMismatch(err error) bool { return errors.Is(err, ErrPlatformMismatch) }
+
+func isUndecodable(err error) bool {
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	return errors.As(err, &syntaxErr) || errors.As(err, &typeErr)
+}

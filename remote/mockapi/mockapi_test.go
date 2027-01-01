@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -321,5 +322,108 @@ func TestStubCloseMakesTheServiceUnreachable(t *testing.T) {
 	var reqErr *remote.RequestError
 	if !errors.As(err, &reqErr) {
 		t.Fatalf("err = %#v, want *remote.RequestError", err)
+	}
+}
+
+var snpPolicies = json.RawMessage(`{"snp":{"report_data":"AQID"}}`)
+
+func verifySNPPolicies(stub *mockapi.Stub) (remote.VerifyResponse, error) {
+	evidence := teetypes.AttestationEvidence{
+		Platform: teetypes.PlatformSNP,
+		Evidence: mockapi.FakeSNPEvidence([]byte("nonce")),
+	}
+	return remote.NewClient(stub.URL()).VerifyPolicies(context.Background(), evidence, snpPolicies)
+}
+
+// requireOnePoliciesRequest fails unless the stub received exactly one
+// request, in the policies contract, and returns it.
+func requireOnePoliciesRequest(t *testing.T, stub *mockapi.Stub) remote.VerifyPoliciesRequest {
+	t.Helper()
+	if n := len(stub.VerifyRequests()); n != 0 {
+		t.Fatalf("%d request(s) in the params contract, want 0", n)
+	}
+	reqs := stub.VerifyPoliciesRequests()
+	if len(reqs) != 1 {
+		t.Fatalf("policies requests = %d, want 1", len(reqs))
+	}
+	return reqs[0]
+}
+
+func TestVerifyPoliciesReturnsAPassingResult(t *testing.T) {
+	stub := mockapi.New(t)
+	stub.SetVerdict(mockapi.PassingVerdict("deadbeef"))
+
+	resp, err := verifySNPPolicies(stub)
+	if err != nil {
+		t.Fatalf("VerifyPolicies against a passing verdict: %v", err)
+	}
+	if resp.Result.Platform != teetypes.PlatformSNP || resp.Result.Claims.LaunchDigest != "deadbeef" {
+		t.Fatalf("result = %+v, want the stub's snp result", resp.Result)
+	}
+	req := requireOnePoliciesRequest(t, stub)
+	if !bytes.Equal(req.Policies, snpPolicies) {
+		t.Fatalf("recorded policies = %s, want %s", req.Policies, snpPolicies)
+	}
+	if req.IssueToken {
+		t.Fatal("the request asked for a token")
+	}
+}
+
+func TestVerifyPoliciesRefusesAnythingButPassed(t *testing.T) {
+	failed := mockapi.PassingVerdict("")
+	failed.Passed = false
+
+	for _, tc := range []struct {
+		name    string
+		verdict mockapi.Verdict
+		reply   mockapi.ErrorReply
+		want    func(error) bool
+	}{
+		{"passed false", failed, mockapi.ErrorReply{}, carriesTheResult},
+		{"verification failed", mockapi.Verdict{}, mockapi.VerificationFailed("report_data mismatch"), isUnprocessable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := mockapi.New(t)
+			stub.SetVerdict(tc.verdict)
+			stub.SetVerifyError(tc.reply)
+			resp, err := verifySNPPolicies(stub)
+			if !tc.want(err) {
+				t.Fatalf("err = %v, want the %s refusal", err, tc.name)
+			}
+			if !reflect.ValueOf(resp).IsZero() {
+				t.Fatalf("a refusal returned %+v", resp)
+			}
+			requireOnePoliciesRequest(t, stub)
+		})
+	}
+}
+
+func carriesTheResult(err error) bool {
+	var rejected *remote.PolicyRejectedError
+	if !errors.As(err, &rejected) {
+		return false
+	}
+	var result teetypes.VerificationResult
+	return json.Unmarshal(rejected.Result, &result) == nil && result.Platform == teetypes.PlatformSNP
+}
+
+func isUnprocessable(err error) bool {
+	var apiErr *remote.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusUnprocessableEntity
+}
+
+func TestStubRefusesPoliciesBesideParams(t *testing.T) {
+	stub := mockapi.New(t)
+	body := `{"platform":"snp","evidence":{},"policies":{},"params":{}}`
+	resp, err := http.Post(stub.URL()+"/verify", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.StatusCode)
+	}
+	if n := len(stub.VerifyRequests()) + len(stub.VerifyPoliciesRequests()); n != 0 {
+		t.Fatalf("a body in both contracts was recorded as %d request(s)", n)
 	}
 }

@@ -114,7 +114,7 @@ per processor family. Beside the verdict it returns `register_0`, the guest's
 claim: compare it with `ReplayRTLog` over the events you expect.
 
 [`THIRD_PARTY_NOTICES`](attestation/wasmverify/THIRD_PARTY_NOTICES) lists the
-licences of the third-party code compiled into the module.
+licences of the third-party crates in the module's build.
 
 ## Runtime measurement (`runtimemeasure`)
 
@@ -258,7 +258,7 @@ service's collateral cache rather than this process's.
 | Method | Endpoint | Wrapper |
 |---|---|---|
 | `POST` | `/attest` | `Client.Attest` — produce evidence binding a report-data value |
-| `POST` | `/verify` | `Client.Verify` — parse and check evidence, returning a report |
+| `POST` | `/verify` | `Client.Verify` — parse and check evidence, returning a report; `Client.VerifyPolicies` — the service's policy contract |
 | `GET` | `/health` | `Client.Health` — status, platform, collateral cache stats |
 
 `Client.WaitHealthy(ctx, interval)` waits for `/health` to report `ok`. The
@@ -280,6 +280,9 @@ resp, err := c.Attest(ctx, remote.AttestRequest{
 })
 evidence := resp.Envelope() // teetypes.AttestationEvidence
 ```
+
+`AttestResponse.Collateral` holds the collateral the service attached to the
+evidence, verbatim.
 
 ### Verifying evidence
 
@@ -358,9 +361,21 @@ err := params.SetExpectedMeasurements(platform, launchMeasurement, map[int][]byt
 })
 ```
 
-This pins **one** measurement. A policy that accepts any of several images
-cannot be expressed server-side; use `Policy.Measurements` or `Policy.Images`
-with `VerifyEvidence`, which checks the returned report instead.
+This pins **one** measurement. To accept any of several images, send the list
+with `VerifyPolicies`, or use `Policy.Measurements` or `Policy.Images` with
+`VerifyEvidence`, which checks the returned report instead.
+
+`Client.VerifyPolicies` sends the service's own policy contract: the
+attestation-rs policy object as JSON, with no token requested. It is the only
+way to ask for checks that `VerifyParams` cannot carry, such as SEV-SNP
+measurement registers. In that contract HTTP 200 is not a verdict: an absent or
+false `passed` is a `*PolicyRejectedError` carrying the service's result, and a
+passing result that does not name the submitted platform is
+`ErrPlatformMismatch`. A pass covers only the rules the policies state; a policy
+without `report_data` binds no nonce. The service does not send `SignatureValid`
+in this contract, so `EnforceVerdict`, `Result.Check` and image pins with an
+`Anchor`, `LaunchFile` or `LaunchFileDigest` refuse the result; the other
+`EnforcePins` pins apply.
 
 ### Pinning Azure vTPM PCRs
 

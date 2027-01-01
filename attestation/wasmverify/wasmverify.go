@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -297,7 +298,16 @@ func parseAnswer(answer []byte) (answerJSON, error) {
 	if err := decoder.Decode(&decoded); err != nil {
 		return answerJSON{}, fmt.Errorf("%w: %w", errMalformedAnswer, err)
 	}
+	if dataFollows(decoder) {
+		return answerJSON{}, fmt.Errorf("%w: data follows the answer", errMalformedAnswer)
+	}
 	return decoded, nil
+}
+
+// dataFollows reports whether anything but JSON whitespace is left to decode.
+func dataFollows(decoder *json.Decoder) bool {
+	_, err := decoder.Token()
+	return !errors.Is(err, io.EOF)
 }
 
 func isAccepted(decoded answerJSON) bool {

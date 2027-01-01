@@ -69,6 +69,23 @@ var (
 	ErrUnsupportedPlatform = errors.New("remote: unsupported platform for evidence verification")
 )
 
+// PolicyRejectedError is a policies-contract /verify answer whose evidence did
+// not pass. Result is the service's unsigned result verbatim, with each rule's
+// outcome; it is empty when the answer carried none.
+type PolicyRejectedError struct {
+	Result json.RawMessage
+}
+
+func (e *PolicyRejectedError) Error() string {
+	return "attestation-api: the evidence did not pass the policies"
+}
+
+// policiesAnswer is a 200 answer to a policies-contract /verify request.
+type policiesAnswer struct {
+	Result json.RawMessage `json:"result"`
+	Passed *bool           `json:"passed"`
+}
+
 // Policy is what [Client.VerifyEvidence] enforces on top of the service's
 // verdict. The zero value checks only the verdict: any attested guest passes,
 // which is a development posture, not a deployment one.
@@ -243,6 +260,48 @@ func (c Client) VerifyEvidenceWithRuntimeLog(ctx context.Context, evidence teety
 		return VerifyResponse{}, err
 	}
 	return resp, nil
+}
+
+// VerifyPolicies posts evidence to /verify under policies, the service's
+// policy object as JSON, and asks for no token. In this contract HTTP 200 is
+// not a verdict: an absent or false passed is a [*PolicyRejectedError], and a
+// passing result must name the submitted platform ([ErrPlatformMismatch]).
+// A pass covers only the rules policies states; a policy without report_data
+// binds no nonce.
+//
+// The result decodes into [teetypes.VerificationResult]. The service does not
+// send the params contract's SignatureValid, so [EnforceVerdict], Result.Check
+// and image pins with an Anchor, LaunchFile or LaunchFileDigest refuse it; the
+// other pins of [EnforcePins] apply.
+func (c Client) VerifyPolicies(ctx context.Context, evidence teetypes.AttestationEvidence, policies json.RawMessage) (VerifyResponse, error) {
+	var answer policiesAnswer
+	if err := c.postJSON(ctx, "/verify", newVerifyPoliciesRequest(evidence, policies), &answer); err != nil {
+		return VerifyResponse{}, err
+	}
+	if !hasPassed(answer) {
+		return VerifyResponse{}, &PolicyRejectedError{Result: answer.Result}
+	}
+	var resp VerifyResponse
+	if err := json.Unmarshal(answer.Result, &resp.Result); err != nil {
+		return VerifyResponse{}, fmt.Errorf("decode the passing /verify result: %w", err)
+	}
+	if err := requireSubmittedPlatform(resp, evidence.Platform); err != nil {
+		return VerifyResponse{}, err
+	}
+	return resp, nil
+}
+
+func hasPassed(answer policiesAnswer) bool {
+	return answer.Passed != nil && *answer.Passed
+}
+
+// requireSubmittedPlatform refuses a result that names no platform or another
+// platform than the one submitted.
+func requireSubmittedPlatform(resp VerifyResponse, platform teetypes.PlatformType) error {
+	if resp.Result.Platform == "" {
+		return fmt.Errorf("%w: the passing result names no platform", ErrPlatformMismatch)
+	}
+	return checkVerifiedPlatform(resp, platform)
 }
 
 // EnforcePins applies whichever pin form policy configured, against a response

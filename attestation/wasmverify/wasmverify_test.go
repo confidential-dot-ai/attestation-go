@@ -177,6 +177,8 @@ func TestAnAnswerWithoutExactlyOneOfOKAndErrorIsMalformed(t *testing.T) {
 		{"null ok", `{"ok":null}`},
 		{"unknown top-level field", `{"ok":{"passed":true},"extra":1}`},
 		{"unknown error field", `{"error":{"kind":"internal","message":"m","extra":1}}`},
+		{"trailing value", `{"ok":{"passed":true}} {"ok":{"passed":false}}`},
+		{"trailing brace", `{"ok":{"passed":true}}}`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -185,6 +187,13 @@ func TestAnAnswerWithoutExactlyOneOfOKAndErrorIsMalformed(t *testing.T) {
 				t.Fatalf("want errMalformedAnswer and no verdict, got %v", err)
 			}
 		})
+	}
+}
+
+func TestAnAnswerFollowedByWhitespaceIsAccepted(t *testing.T) {
+	verdict, err := decodeAnswer([]byte("{\"ok\":{\"passed\":true}}\n \t"))
+	if err != nil || string(verdict) != `{"passed":true}` {
+		t.Fatalf("decodeAnswer = %s, %v; want the ok value", verdict, err)
 	}
 }
 

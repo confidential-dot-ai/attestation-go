@@ -14,10 +14,10 @@ Toolchain:  rustc 1.95.0 (59807616e 2026-04-14)
 Lock file:  Cargo.lock at the commit above. Every crate below comes from
             https://crates.io; the checksum column is its Cargo.lock checksum.
 
-The module contains compiled code from the crates listed in section 3,
-except option-ext (see section 2), and from the Rust standard library
-(section 4). The crates attestation and attestation-wasm are first-party
-code and are not listed.
+Section 3 lists every third-party crate in the module's build. All but
+option-ext (see section 2) are compiled into the module, as is the Rust
+standard library (section 4). The crates attestation and attestation-wasm are
+first-party code and are not listed.
 
 2. Licence elections
 

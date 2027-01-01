@@ -247,3 +247,28 @@ func TestTrustedUID(t *testing.T) {
 		})
 	}
 }
+
+func TestAttestKeepsAttachedCollateral(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer string
+		want   string
+	}{
+		{"collateral attached", `{"platform":"snp","evidence":{},"collateral":[{"name":"vcek"}]}`, `[{"name":"vcek"}]`},
+		{"collateral key absent", `{"platform":"snp","evidence":{}}`, ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.answer))
+			}))
+			t.Cleanup(srv.Close)
+			resp, err := NewClient(srv.URL).Attest(context.Background(), AttestRequest{ReportData: []byte("nonce")})
+			if err != nil {
+				t.Fatalf("Attest: %v", err)
+			}
+			if string(resp.Collateral) != tc.want {
+				t.Fatalf("collateral = %s, want %s", resp.Collateral, tc.want)
+			}
+		})
+	}
+}
