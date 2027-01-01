@@ -9,6 +9,7 @@ require (
 	github.com/google/go-tdx-guest v0.3.2-0.20261003001058-b0a2dd8100a0
 	github.com/google/go-tpm v0.9.8
 	github.com/google/go-tpm-tools v0.4.10
+	github.com/tetratelabs/wazero v1.12.0
 	github.com/virtee/sev-snp-measure-go v0.0.0-20260408174629-fd0cc4c95d62
 	golang.org/x/sys v0.48.0
 	google.golang.org/protobuf v1.36.12

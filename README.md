@@ -36,7 +36,8 @@ res, err := teeverify.Verify(evidenceJSON, teetypes.VerifyParams{
 ```
 
 Packages: `teeverify` (dispatcher) · `snp`, `tdx` (bare-metal) · `azsnp`, `aztdx`
-(Azure vTPM) · `tpmcommon` (HCL/vTPM layer) · `teetypes` (shared types).
+(Azure vTPM) · `tpmcommon` (HCL/vTPM layer) · `teetypes` (shared types) ·
+`wasmverify` (the attestation-rs verifier).
 
 On `az-snp` and `az-tdx`, `VerifyParams.ExpectedPCRs` pins vTPM PCRs (SHA-256,
 by index) and sets `res.PCRsMatch`. Only a `TPM2_Quote` over one SHA-256 bank
@@ -86,6 +87,27 @@ guest root writes `REPORT_DATA` and can forge every register. az-snp, gcp-snp
 and TDX refuse the mode. In the guest, call
 `snp.AttachEventLog(&evidence, snp.EventLogPath)` right after requesting the
 report.
+
+### The attestation-rs verifier in Go (`wasmverify`)
+
+`wasmverify` runs the [attestation-rs](https://github.com/confidential-dot-ai/attestation-rs)
+verifier from a pinned, embedded WebAssembly module, in pure Go. It takes the
+attestation-rs evidence envelope, which differs from the `teeverify` one, with
+its collateral attached, and checks it against the relying party's
+[policies](https://github.com/confidential-dot-ai/attestation-rs/blob/093bea30420e3d4b6906de48ec67c324d3135838/crates/attestation/README.md#policies):
+
+```go
+verdict, err := wasmverify.Verify(ctx, envelope, policies, time.Now())
+// A nil err means every rule passed; a refusal is a *wasmverify.Error with a Kind.
+```
+
+`policies` must pin report data and measurements: `{"tdx":{}}` accepts any
+genuine TDX evidence. `evalTime` is the only clock the verifier reads.
+`ReplayRTLog` returns the `confos-rtlog/v1` register for a list of runtime log
+events.
+
+[`THIRD_PARTY_NOTICES`](attestation/wasmverify/THIRD_PARTY_NOTICES) lists the
+licences of the third-party code compiled into the module.
 
 ## Runtime measurement (`runtimemeasure`)
 
