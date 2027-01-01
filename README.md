@@ -106,6 +106,13 @@ genuine TDX evidence. `evalTime` is the only clock the verifier reads.
 `ReplayRTLog` returns the `confos-rtlog/v1` register for a list of runtime log
 events.
 
+`VerifySNPRegisters` verifies SEV-SNP evidence whose report data commits to the
+caller's 64 bytes and the first `event_count` entries of its event log, with
+registers 1 to 15 zero; later entries are not authenticated. Its policies must
+not pin report data, host data, measurements or a minimum TCB: `floors` sets one
+per processor family. Beside the verdict it returns `register_0`, the guest's
+claim: compare it with `ReplayRTLog` over the events you expect.
+
 [`THIRD_PARTY_NOTICES`](attestation/wasmverify/THIRD_PARTY_NOTICES) lists the
 licences of the third-party code compiled into the module.
 

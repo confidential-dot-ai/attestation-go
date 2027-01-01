@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +22,12 @@ const (
 	nodeAcceptedAnswerSHA256 = "cb22ead19b886de8a7e9d332fac97cf9596ceddd952dc5daa12163ed7fe42450"
 	nodeExpiredAnswerSHA256  = "8b684b37e9b8deb7887f8ffb51ac40f99505abf907ffaf0f106f675b7d657740"
 	nodeReplayAnswerSHA256   = "8e3041dfcf242580f01ea37034c4d69d24e62df03eb77b6538f4854ce3917dd4"
+)
+
+// Digests of the Genoa kernel envelope and of the Node answer refusing it, as raw.test.mjs of attestation-rs 093bea3 calls it.
+const (
+	nodeKernelEnvelopeSHA256      = "69e4aa4f28cb14742abb3133ee4be22f74e4df34e8d3ad40df29abaf6dc2b28a"
+	nodeKernelRefusalAnswerSHA256 = "0815d177230fc0bb665df358d5b2d25a47c25069ee969ee10e7c420d5e6af1fb"
 )
 
 // Case rtlog-generic-utf8 of github.com/confidential-dot-ai/attestation-spec test-vectors/rtlog.json at 1d476b6e.
@@ -34,6 +41,9 @@ var (
 	collateralCurrent = time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC)
 	pckCRLNextUpdate  = time.Date(2026, 11, 13, 22, 31, 40, 0, time.UTC)
 	pckCRLExpired     = pckCRLNextUpdate.Add(time.Second)
+	snpPolicies       = []byte(`{"snp":{}}`)
+	genoaAnyTCBFloors = []byte(`{"genoa":{"bootloader":0,"tee":0,"snp":0,"microcode":0}}`)
+	genoaCRLCurrent   = time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
 )
 
 // tdxEnvelope is tdxEnvelope() of attestation-rs 093bea3 crates/attestation-wasm/tests/fixtures.mjs.
@@ -191,5 +201,109 @@ func TestConcurrentVerifyCallsEachGiveTheNodeAnswer(t *testing.T) {
 	wg.Wait()
 	for i := range answers {
 		requireNodeAnswer(t, answers[i], errs[i], nodeAcceptedAnswerSHA256)
+	}
+}
+
+func readTestFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// kernelEnvelope is kernelEnvelope() of attestation-rs 093bea3 crates/attestation-wasm/tests/fixtures.mjs.
+func kernelEnvelope(t *testing.T) []byte {
+	t.Helper()
+	b64 := func(path string) string { return base64.StdEncoding.EncodeToString(readTestFile(t, path)) }
+	envelope := fmt.Appendf(nil, `{"platform":"snp","evidence":{"attestation_report":%q,"cert_chain":{"vcek":%q},`+
+		`"event_log":%q},"collateral":[{"url":"https://kdsintf.amd.com/vcek/v1/Genoa/crl","body":%q}]}`,
+		b64("../snp/testdata/kmr/kmr-full-report.bin"),
+		b64("../snp/testdata/kmr/kmr-vcek.der"),
+		b64("../snp/testdata/kmr/kmr-full-event-log.bin"),
+		b64("testdata/amd_crl_genoa.der"),
+	)
+	digest := sha256.Sum256(envelope)
+	if hex.EncodeToString(digest[:]) != nodeKernelEnvelopeSHA256 {
+		t.Fatal("the kernel envelope differs from the Node one")
+	}
+	return envelope
+}
+
+func kernelCallerData(t *testing.T) [64]byte {
+	t.Helper()
+	return [64]byte(readTestFile(t, "../snp/testdata/kmr/kmr-full-caller-data.bin"))
+}
+
+func requireRefusalCarriesNoRegisters(t *testing.T, verdict json.RawMessage) {
+	t.Helper()
+	var decoded struct {
+		Passed               bool            `json:"passed"`
+		MeasurementRegisters json.RawMessage `json:"measurement_registers"`
+	}
+	if err := json.Unmarshal(verdict, &decoded); err != nil {
+		t.Fatalf("decode the verdict: %v", err)
+	}
+	if decoded.Passed || string(decoded.MeasurementRegisters) != "null" {
+		t.Fatal("want a failed verdict with null measurement registers")
+	}
+}
+
+func TestVerifySNPRegistersRefusesTheKernelFixtureOnReportDataAsNodeDoes(t *testing.T) {
+	envelope, callerData := kernelEnvelope(t), kernelCallerData(t)
+	verdict, err := VerifySNPRegisters(t.Context(), envelope, snpPolicies, genoaAnyTCBFloors, callerData, genoaCRLCurrent)
+	var refusal *Error
+	if verdict != nil || !errors.As(err, &refusal) || refusal.Kind != "policy_rejected" {
+		t.Fatalf("want only a policy_rejected refusal, got %v", err)
+	}
+	if !slices.Equal(refusal.Failures, []string{"report_data_match"}) {
+		t.Fatalf("want only report_data_match broken, got %v", refusal.Failures)
+	}
+	requireRefusalCarriesNoRegisters(t, refusal.Result)
+	answer, err := snpRegistersAnswer(t.Context(), envelope, snpPolicies, genoaAnyTCBFloors, callerData, genoaCRLCurrent)
+	requireNodeAnswer(t, answer, err, nodeKernelRefusalAnswerSHA256)
+}
+
+func TestAnAcceptedRegistersAnswerKeepsTheRegistersBesideTheVerdict(t *testing.T) {
+	zeros := strings.Repeat("0", 96)
+	registers := `"ungrounded_registers":{"event_count":1,"register_0":"` + zeros + `"}`
+	verdict, err := decodeSNPRegistersVerdict([]byte(`{"ok":{"result":{"passed":true},` + registers + `}}`))
+	if err != nil {
+		t.Fatalf("want the accepted answer decoded, got %v", err)
+	}
+	want := UngroundedRegisters{EventCount: 1, Register0: zeros}
+	if string(verdict.Result) != `{"passed":true}` || verdict.UngroundedRegisters != want {
+		t.Fatal("want the verdict alone in Result and the registers beside it")
+	}
+	malformed := []struct {
+		name   string
+		answer string
+	}{
+		{"unknown field beside the verdict", `{"ok":{"result":{"passed":true},` + registers + `,"extra":1}}`},
+		{"unknown register field", `{"ok":{"result":{"passed":true},"ungrounded_registers":{"event_count":1,"register_0":"` + zeros + `","extra":1}}}`},
+		{"registers missing", `{"ok":{"result":{"passed":true}}}`},
+		{"null registers", `{"ok":{"result":{"passed":true},"ungrounded_registers":null}}`},
+		{"event count missing", `{"ok":{"result":{"passed":true},"ungrounded_registers":{"register_0":"` + zeros + `"}}}`},
+		{"null register 0", `{"ok":{"result":{"passed":true},"ungrounded_registers":{"event_count":1,"register_0":null}}}`},
+		{"result missing", `{"ok":{` + registers + `}}`},
+		{"null result", `{"ok":{"result":null,` + registers + `}}`},
+	}
+	for _, c := range malformed {
+		t.Run(c.name, func(t *testing.T) {
+			verdict, err := decodeSNPRegistersVerdict([]byte(c.answer))
+			if verdict != nil || !errors.Is(err, errMalformedAnswer) {
+				t.Fatalf("want errMalformedAnswer and no result, got %v", err)
+			}
+		})
+	}
+}
+
+func TestVerifySNPRegistersRefusesAnEvalTimeBeforeTheEpochBeforeCallingTheVerifier(t *testing.T) {
+	beforeEpoch := time.Unix(-1, 0)
+	verdict, err := VerifySNPRegisters(t.Context(), kernelEnvelope(t), snpPolicies, genoaAnyTCBFloors, kernelCallerData(t), beforeEpoch)
+	var refusal *Error
+	if verdict != nil || !errors.As(err, &refusal) || refusal.Kind != "bad_request" || refusal.Message != evalTimeBeforeEpoch {
+		t.Fatalf("want only the Go-side bad_request, got %v", err)
 	}
 }
