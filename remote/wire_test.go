@@ -173,3 +173,28 @@ func TestNewVerifyRequestNoToken(t *testing.T) {
 		t.Errorf("request does not ask for no token: %s", body)
 	}
 }
+
+func TestVerifyPoliciesRequestShape(t *testing.T) {
+	for _, tc := range []struct {
+		platform teetypes.PlatformType
+		evidence string
+		policies string
+		want     string
+	}{
+		{teetypes.PlatformSNP, `{"attestation_report":"x"}`, `{"snp":{"report_data":"AQID"}}`,
+			`{"platform":"snp","evidence":{"attestation_report":"x"},"policies":{"snp":{"report_data":"AQID"}},"issue_token":false}`},
+		{teetypes.PlatformTDX, `{"quote":"x"}`, `{"tdx":{}}`,
+			`{"platform":"tdx","evidence":{"quote":"x"},"policies":{"tdx":{}},"issue_token":false}`},
+	} {
+		t.Run(string(tc.platform), func(t *testing.T) {
+			evidence := teetypes.AttestationEvidence{Platform: tc.platform, Evidence: json.RawMessage(tc.evidence)}
+			body, err := json.Marshal(newVerifyPoliciesRequest(evidence, json.RawMessage(tc.policies)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != tc.want {
+				t.Fatalf("body = %s, want %s", body, tc.want)
+			}
+		})
+	}
+}

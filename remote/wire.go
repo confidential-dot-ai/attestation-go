@@ -42,6 +42,8 @@ type AttestRequest struct {
 type AttestResponse struct {
 	Platform teetypes.PlatformType `json:"platform"`
 	Evidence json.RawMessage       `json:"evidence"`
+	// Collateral is the vendor collateral the service attached, verbatim.
+	Collateral json.RawMessage `json:"collateral,omitempty"`
 }
 
 // Envelope returns the response as the self-describing evidence envelope every
@@ -80,6 +82,25 @@ func NewVerifyRequest(evidence teetypes.AttestationEvidence, params *VerifyParam
 	request := NewVerifyRequestNoToken(evidence, params)
 	request.IssueToken = &issueToken
 	return request
+}
+
+// VerifyPoliciesRequest is the body of POST /verify in the service's policies
+// contract, which [Client.VerifyPolicies] sends. Policies is the service's
+// policy object, keyed by platform.
+type VerifyPoliciesRequest struct {
+	Platform   teetypes.PlatformType `json:"platform"`
+	Evidence   json.RawMessage       `json:"evidence"`
+	Policies   json.RawMessage       `json:"policies"`
+	IssueToken bool                  `json:"issue_token"`
+}
+
+func newVerifyPoliciesRequest(evidence teetypes.AttestationEvidence, policies json.RawMessage) VerifyPoliciesRequest {
+	return VerifyPoliciesRequest{
+		Platform:   evidence.Platform,
+		Evidence:   evidence.Evidence,
+		Policies:   policies,
+		IssueToken: false,
+	}
 }
 
 // VerifyParams are the optional checks /verify performs server-side. An empty
@@ -184,8 +205,10 @@ func checkMeasurementWidth(name string, b []byte) error {
 	return nil
 }
 
-// VerifyResponse is the body of a successful POST /verify. Result carries the
-// verdict; a caller must gate on it, which [Client.VerifyEnforced] does.
+// VerifyResponse is the body of a successful POST /verify. From [Client.Verify],
+// Result carries the verdict and a caller must gate on it, which
+// [Client.VerifyEnforced] does. [Client.VerifyPolicies] returns it only after
+// the service passed the evidence.
 type VerifyResponse struct {
 	Result teetypes.VerificationResult `json:"result"`
 	Token  *string                     `json:"token"`

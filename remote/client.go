@@ -8,7 +8,8 @@
 // but [Client.VerifyEvidence], which posts to /verify and then fails closed on
 // the verdict and on the caller's reference values — the endpoint returns a
 // report, not a decision, and a caller that reads the report without gating on
-// it accepts any evidence the service could parse.
+// it accepts any evidence the service could parse. [Client.VerifyPolicies]
+// sends the service's own policy contract instead.
 //
 // # Choosing an address
 //

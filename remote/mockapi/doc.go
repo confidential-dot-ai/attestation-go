@@ -16,13 +16,18 @@
 //     so it passes evidence extraction and fails real verification. Whatever
 //     platform the stub reports, the evidence bytes stay an SNP report.
 //   - POST /verify answers a configured [Verdict] or [ErrorReply] without
-//     reading the evidence. A test asserts on the recorded requests
-//     ([Stub.VerifyRequests]), which is where the bindings production code
-//     asked the service to check show up.
+//     reading the evidence, in the contract of the request: params
+//     ([remote.VerifyRequest]) or policies ([remote.VerifyPoliciesRequest]).
+//     A test reads the recorded requests ([Stub.VerifyRequests],
+//     [Stub.VerifyPoliciesRequests]) to see which bindings the code under test
+//     asked the service to check.
 //   - GET /health answers ok with the stub's platform.
 //
-// Every 200 the real service sends reports success: refused evidence arrives as
-// the 422 of [VerificationFailed], never as a false verdict field. A false in
+// In the params contract every 200 the real service sends reports success:
+// refused evidence arrives as the 422 of [VerificationFailed], never as a false
+// verdict field. A false SignatureValid, ReportDataMatch or InitDataMatch in
 // [Verdict] therefore models a service contradicting itself. Test it, because a
-// caller must fail closed on it, but do not expect that shape in production.
+// caller must fail closed on it, but do not expect that shape in production. In
+// the policies contract a 200 with passed false is the normal refusal;
+// [Verdict.Passed] sets it.
 package mockapi
