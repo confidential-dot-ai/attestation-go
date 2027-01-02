@@ -86,18 +86,24 @@ func NewVerifyRequest(evidence teetypes.AttestationEvidence, params *VerifyParam
 
 // VerifyPoliciesRequest is the body of POST /verify in the service's policies
 // contract, which [Client.VerifyPolicies] sends. Policies is the service's
-// policy object, keyed by platform.
+// policy object, keyed by platform; an empty Collateral is not sent.
 type VerifyPoliciesRequest struct {
 	Platform   teetypes.PlatformType `json:"platform"`
 	Evidence   json.RawMessage       `json:"evidence"`
+	Collateral json.RawMessage       `json:"collateral,omitempty"`
 	Policies   json.RawMessage       `json:"policies"`
 	IssueToken bool                  `json:"issue_token"`
 }
 
-func newVerifyPoliciesRequest(evidence teetypes.AttestationEvidence, policies json.RawMessage) VerifyPoliciesRequest {
+func newVerifyPoliciesRequest(
+	evidence teetypes.AttestationEvidence,
+	collateral json.RawMessage,
+	policies json.RawMessage,
+) VerifyPoliciesRequest {
 	return VerifyPoliciesRequest{
 		Platform:   evidence.Platform,
 		Evidence:   evidence.Evidence,
+		Collateral: collateral,
 		Policies:   policies,
 		IssueToken: false,
 	}

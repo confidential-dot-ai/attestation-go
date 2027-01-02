@@ -377,6 +377,10 @@ in this contract, so `EnforceVerdict`, `Result.Check` and image pins with an
 `Anchor`, `LaunchFile` or `LaunchFileDigest` refuse the result; the other
 `EnforcePins` pins apply.
 
+Pass `AttestResponse.Collateral` to `VerifyPolicies` with the evidence. Without
+it the service fetches the collateral from the vendors, and fails with
+`collateral_unavailable` when they are unreachable.
+
 ### Pinning Azure vTPM PCRs
 
 On an Azure confidential VM the launch measurement covers the Microsoft

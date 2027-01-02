@@ -272,3 +272,15 @@ func TestAttestKeepsAttachedCollateral(t *testing.T) {
 		})
 	}
 }
+
+func TestAttestRefusesCollateralBeyondTheResponseCap(t *testing.T) {
+	answer := `{"platform":"snp","evidence":{},"collateral":"` + strings.Repeat("A", maxResponseBytes) + `"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(srv.Close)
+	resp, err := NewClient(srv.URL).Attest(context.Background(), AttestRequest{ReportData: []byte("nonce")})
+	if err == nil {
+		t.Fatalf("Attest kept %d bytes of collateral past the %d-byte cap", len(resp.Collateral), maxResponseBytes)
+	}
+}

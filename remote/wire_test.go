@@ -175,20 +175,26 @@ func TestNewVerifyRequestNoToken(t *testing.T) {
 }
 
 func TestVerifyPoliciesRequestShape(t *testing.T) {
+	const genoaCRL = `[{"url":"https://kdsintf.amd.com/vcek/v1/Genoa/crl","body":"AA=="}]`
 	for _, tc := range []struct {
-		platform teetypes.PlatformType
-		evidence string
-		policies string
-		want     string
+		name       string
+		platform   teetypes.PlatformType
+		evidence   string
+		collateral string
+		policies   string
+		want       string
 	}{
-		{teetypes.PlatformSNP, `{"attestation_report":"x"}`, `{"snp":{"report_data":"AQID"}}`,
+		{"snp", teetypes.PlatformSNP, `{"attestation_report":"x"}`, ``, `{"snp":{"report_data":"AQID"}}`,
 			`{"platform":"snp","evidence":{"attestation_report":"x"},"policies":{"snp":{"report_data":"AQID"}},"issue_token":false}`},
-		{teetypes.PlatformTDX, `{"quote":"x"}`, `{"tdx":{}}`,
+		{"tdx", teetypes.PlatformTDX, `{"quote":"x"}`, ``, `{"tdx":{}}`,
 			`{"platform":"tdx","evidence":{"quote":"x"},"policies":{"tdx":{}},"issue_token":false}`},
+		{"snp with collateral", teetypes.PlatformSNP, `{"attestation_report":"x"}`, genoaCRL, `{"snp":{}}`,
+			`{"platform":"snp","evidence":{"attestation_report":"x"},"collateral":` + genoaCRL + `,"policies":{"snp":{}},"issue_token":false}`},
 	} {
-		t.Run(string(tc.platform), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			evidence := teetypes.AttestationEvidence{Platform: tc.platform, Evidence: json.RawMessage(tc.evidence)}
-			body, err := json.Marshal(newVerifyPoliciesRequest(evidence, json.RawMessage(tc.policies)))
+			request := newVerifyPoliciesRequest(evidence, json.RawMessage(tc.collateral), json.RawMessage(tc.policies))
+			body, err := json.Marshal(request)
 			if err != nil {
 				t.Fatal(err)
 			}
