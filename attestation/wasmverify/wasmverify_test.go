@@ -30,7 +30,7 @@ const (
 	nodeKernelRefusalAnswerSHA256 = "0815d177230fc0bb665df358d5b2d25a47c25069ee969ee10e7c420d5e6af1fb"
 )
 
-// Case rtlog-generic-utf8 of github.com/confidential-dot-ai/attestation-spec test-vectors/rtlog.json at 1d476b6e.
+// Case rtlog-generic-utf8 of testdata/spec/rtlog.json.
 const (
 	specUTF8Events   = `[{"kind":"app","value":"café <>&"}]`
 	specUTF8Register = "a3504066c7dbc10cd2f4cebb3825f41834a05ecd676ceea43b533a504dc244230086ac3e816628ee814913a00e8c36dd"
