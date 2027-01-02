@@ -973,7 +973,7 @@ func TestVerifyPoliciesReadsTheServiceAnswer(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			evidence := teetypes.AttestationEvidence{Platform: tc.platform, Evidence: json.RawMessage(`{}`)}
-			resp, err := NewClient(srv.URL).VerifyPolicies(context.Background(), evidence, json.RawMessage(`{}`))
+			resp, err := NewClient(srv.URL).VerifyPolicies(context.Background(), evidence, nil, json.RawMessage(`{}`))
 			if !tc.want(err) {
 				t.Fatalf("err = %v, want the %s outcome", err, tc.name)
 			}

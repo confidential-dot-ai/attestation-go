@@ -269,13 +269,24 @@ func (c Client) VerifyEvidenceWithRuntimeLog(ctx context.Context, evidence teety
 // A pass covers only the rules policies states; a policy without report_data
 // binds no nonce.
 //
+// collateral is the vendor collateral /attest attached
+// ([AttestResponse.Collateral]); its JSON value is sent unchanged. Without it
+// the service fetches the collateral from the vendors, and fails when they are
+// unreachable.
+//
 // The result decodes into [teetypes.VerificationResult]. The service does not
 // send the params contract's SignatureValid, so [EnforceVerdict], Result.Check
 // and image pins with an Anchor, LaunchFile or LaunchFileDigest refuse it; the
 // other pins of [EnforcePins] apply.
-func (c Client) VerifyPolicies(ctx context.Context, evidence teetypes.AttestationEvidence, policies json.RawMessage) (VerifyResponse, error) {
+func (c Client) VerifyPolicies(
+	ctx context.Context,
+	evidence teetypes.AttestationEvidence,
+	collateral json.RawMessage,
+	policies json.RawMessage,
+) (VerifyResponse, error) {
 	var answer policiesAnswer
-	if err := c.postJSON(ctx, "/verify", newVerifyPoliciesRequest(evidence, policies), &answer); err != nil {
+	request := newVerifyPoliciesRequest(evidence, collateral, policies)
+	if err := c.postJSON(ctx, "/verify", request, &answer); err != nil {
 		return VerifyResponse{}, err
 	}
 	if !hasPassed(answer) {

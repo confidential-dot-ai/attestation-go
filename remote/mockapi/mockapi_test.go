@@ -327,12 +327,12 @@ func TestStubCloseMakesTheServiceUnreachable(t *testing.T) {
 
 var snpPolicies = json.RawMessage(`{"snp":{"report_data":"AQID"}}`)
 
-func verifySNPPolicies(stub *mockapi.Stub) (remote.VerifyResponse, error) {
+func verifySNPPolicies(stub *mockapi.Stub, collateral json.RawMessage) (remote.VerifyResponse, error) {
 	evidence := teetypes.AttestationEvidence{
 		Platform: teetypes.PlatformSNP,
 		Evidence: mockapi.FakeSNPEvidence([]byte("nonce")),
 	}
-	return remote.NewClient(stub.URL()).VerifyPolicies(context.Background(), evidence, snpPolicies)
+	return remote.NewClient(stub.URL()).VerifyPolicies(context.Background(), evidence, collateral, snpPolicies)
 }
 
 // requireOnePoliciesRequest fails unless the stub received exactly one
@@ -353,7 +353,7 @@ func TestVerifyPoliciesReturnsAPassingResult(t *testing.T) {
 	stub := mockapi.New(t)
 	stub.SetVerdict(mockapi.PassingVerdict("deadbeef"))
 
-	resp, err := verifySNPPolicies(stub)
+	resp, err := verifySNPPolicies(stub, nil)
 	if err != nil {
 		t.Fatalf("VerifyPolicies against a passing verdict: %v", err)
 	}
@@ -366,6 +366,23 @@ func TestVerifyPoliciesReturnsAPassingResult(t *testing.T) {
 	}
 	if req.IssueToken {
 		t.Fatal("the request asked for a token")
+	}
+	if req.Collateral != nil {
+		t.Fatalf("a request without collateral sent %s", req.Collateral)
+	}
+}
+
+func TestVerifyPoliciesSendsTheAttachedCollateral(t *testing.T) {
+	stub := mockapi.New(t)
+	stub.SetVerdict(mockapi.PassingVerdict("deadbeef"))
+	collateral := json.RawMessage(`[{"url":"https://kdsintf.amd.com/vcek/v1/Genoa/crl","body":"AA=="}]`)
+
+	if _, err := verifySNPPolicies(stub, collateral); err != nil {
+		t.Fatalf("VerifyPolicies with collateral: %v", err)
+	}
+	req := requireOnePoliciesRequest(t, stub)
+	if !bytes.Equal(req.Collateral, collateral) {
+		t.Fatalf("recorded collateral = %s, want %s", req.Collateral, collateral)
 	}
 }
 
@@ -386,7 +403,7 @@ func TestVerifyPoliciesRefusesAnythingButPassed(t *testing.T) {
 			stub := mockapi.New(t)
 			stub.SetVerdict(tc.verdict)
 			stub.SetVerifyError(tc.reply)
-			resp, err := verifySNPPolicies(stub)
+			resp, err := verifySNPPolicies(stub, nil)
 			if !tc.want(err) {
 				t.Fatalf("err = %v, want the %s refusal", err, tc.name)
 			}
